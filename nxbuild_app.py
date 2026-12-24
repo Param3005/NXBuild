@@ -211,6 +211,7 @@ class App(tk.Tk):
         tk.Label(head, text='NXBuild', font=F(20, 'bold'), fg=TEXT, bg=BG).pack(side='left')
         tk.Label(head, text='  NSP in, iPhone files out', font=F(11), fg=MUTED, bg=BG).pack(side='left', pady=(8, 0))
         self.pill = tk.Label(head, text='●  Ready', font=F(10, 'bold'), fg=MUTED, bg=SURFACE, padx=12, pady=4); self.pill.pack(side='right')
+        Btn(head, 'Setup', self.open_setup, font=F(10)).pack(side='right', padx=8)
         # cards
         body = tk.Frame(self, bg=BG); body.pack(fill='x', padx=22)
         def card(title):
@@ -249,13 +250,15 @@ class App(tk.Tk):
         sb.pack(side='right', fill='y'); self.text.pack(fill='both', expand=True)
         for tag, col in (('red', RED), ('ok', GREEN), ('warn', AMBER), ('step', ACCENT)): self.text.tag_configure(tag, foreground=col)
         self.refresh_keys(); self.after(100, self.pump); self.protocol('WM_DELETE_WINDOW', self.close); self.after(10, self.dark_title)
+        self.after(600, lambda: self.open_setup(only_if_missing=True))   # first start on a new PC: show what is missing
 
-    def dark_title(self):   # a dark title bar, as NS Port Builder's (Windows 10/11: DWMWA_USE_IMMERSIVE_DARK_MODE)
+    def dark_title(self, win=None):   # a dark title bar, as NS Port Builder's (Windows 10/11: DWMWA_USE_IMMERSIVE_DARK_MODE)
+        win = win or self
         try:
             import ctypes
-            h = ctypes.windll.user32.GetParent(self.winfo_id()); v = ctypes.c_int(1)
+            h = ctypes.windll.user32.GetParent(win.winfo_id()); v = ctypes.c_int(1)
             for attr in (20, 19): ctypes.windll.dwmapi.DwmSetWindowAttribute(h, attr, ctypes.byref(v), ctypes.sizeof(v))
-            self.withdraw(); self.deiconify()   # repaints the frame
+            win.withdraw(); win.deiconify()   # repaints the frame
         except Exception: pass
 
     def field(self, parent, var):
@@ -282,12 +285,61 @@ class App(tk.Tk):
         d = Path(self.out.get())
         if d.exists(): os.startfile(d)
 
+    # ---- setup: what NXBuild needs, with a button for what it can install itself
+    def requirements(self):
+        sys.path.insert(0, str(HERE / 'tools')); import importlib, setup_deps; importlib.reload(NP); importlib.reload(setup_deps)
+        return setup_deps.requirements()
+    def open_setup(self, only_if_missing=False):
+        reqs = self.requirements(); missing = [r for r in reqs if not r[1]]
+        if only_if_missing and not [r for r in missing if r[0] not in ('cmake', 'dotnet', 'git')]: return
+        if getattr(self, 'setup_win', None) and self.setup_win.winfo_exists(): self.setup_win.destroy()
+        w = self.setup_win = tk.Toplevel(self, bg=BG); w.title('NXBuild setup'); w.geometry(f'900x{min(700, self.winfo_screenheight() - 120)}'); w.transient(self)
+        w.after(10, lambda: self.dark_title(w))
+        try: w.iconbitmap(str(HERE / 'assets' / 'nxbuild.ico'))
+        except tk.TclError: pass
+        F = self.F
+        tk.Label(w, text='Setup', font=F(18, 'bold'), fg=TEXT, bg=BG).pack(anchor='w', padx=22, pady=(16, 0))
+        tk.Label(w, text='What NXBuild needs on this PC. Green is ready; for the rest, the button installs it or the link says where to get it.',
+                 font=F(10), fg=MUTED, bg=BG, wraplength=840, justify='left').pack(anchor='w', padx=22, pady=(2, 10))
+        bar = tk.Frame(w, bg=BG); bar.pack(fill='x', side='bottom', padx=22, pady=(10, 16))
+        Btn(bar, 'Check again', self.open_setup, font=F(10)).pack(side='left')
+        Btn(bar, f'Open {NP.NXB_HOME.name} folder', lambda: (NP.NXB_HOME.mkdir(parents=True, exist_ok=True), os.startfile(NP.NXB_HOME)), font=F(10)).pack(side='left', padx=8)
+        Btn(bar, 'Close', w.destroy, font=F(10)).pack(side='right')
+        if not missing: tk.Label(bar, text='Everything is ready.', font=F(10, 'bold'), fg=GREEN, bg=BG).pack(side='left', padx=12)
+        box = tk.Frame(w, bg=CARD, highlightthickness=1, highlightbackground=BORDER); box.pack(fill='both', expand=True, padx=22)
+        actions = {'nx2apple': ('Get NX2Apple', 'nx2apple'), 'chain': ('Get NX2Apple', 'nx2apple'), 'xlate': ('Build translator', 'xlate'), 'spirv': ('Build SPIRV-Cross', 'spirv')}
+        for key, ok, what, todo in reqs:
+            row = tk.Frame(box, bg=CARD); row.pack(fill='x', padx=14, pady=6)
+            tk.Label(row, text='●', font=F(12), fg=GREEN if ok else (AMBER if key in ('cmake', 'dotnet') else RED), bg=CARD).pack(side='left', anchor='n')
+            col = tk.Frame(row, bg=CARD); col.pack(side='left', fill='x', expand=True, padx=8)
+            tk.Label(col, text=what, font=F(10, 'bold' if not ok else 'normal'), fg=TEXT if ok else ACCENT, bg=CARD, anchor='w', justify='left', wraplength=600).pack(anchor='w')
+            if not ok:
+                link = re.search(r'https?://\S+', todo)
+                l = tk.Label(col, text='→ ' + todo, font=F(9), fg=MUTED, bg=CARD, anchor='w', justify='left', wraplength=600, cursor='hand2' if link else '')
+                l.pack(anchor='w')
+                if link: l.bind('<Button-1>', lambda e, u=link.group(0): os.startfile(u))
+                if key in actions:
+                    label, cmd = actions[key]
+                    Btn(row, label, lambda c=cmd: self.run_setup(c), kind='accent', font=F(10, 'bold')).pack(side='right')
+                elif key == 'keys': Btn(row, 'Add prod.keys', lambda: (self.add_key('prod.keys'), self.open_setup()), font=F(10)).pack(side='right')
+    def run_setup(self, cmd):
+        if getattr(self, 'setup_busy', False): return
+        self.setup_busy = True; self.set_pill(f'Setup: {cmd}', AMBER); self.log(f'=== setup: {cmd} (this can take several minutes)')
+        def go():
+            p = subprocess.Popen([sys.executable, '-B', str(HERE / 'tools' / 'setup_deps.py'), cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, encoding='utf-8', errors='replace', creationflags=NOWIN, env=dict(os.environ, PYTHONIOENCODING='utf-8'))
+            for line in p.stdout:
+                if line.strip(): self.post('log', '[setup] ' + line.rstrip())
+            rc = p.wait(); self.post('setupdone', (cmd, rc))
+        threading.Thread(target=go, daemon=True).start()
+
     # ---- the build
     def build(self):
         if self.job and self.job.is_alive(): return
         if not Path(self.nsp.get()).is_file(): messagebox.showerror('NXBuild', 'Choose the game\'s NSP first.'); return
         if not (KEYS / 'prod.keys').is_file(): messagebox.showerror('NXBuild', 'Add prod.keys first (once).'); return
-        if not NSPB_PY.is_file(): messagebox.showerror('NXBuild', f'NS Port Builder is not installed here:\n{NSPB_PY}'); return
+        if [r for r in self.requirements() if not r[1] and r[0] not in ('cmake', 'dotnet', 'git')]:
+            messagebox.showerror('NXBuild', 'Something NXBuild needs is missing: see Setup.'); self.open_setup(); return
         self.settings.update(out=self.out.get(), ask=self.ask_var.get(), last_nsp=self.nsp.get()); save_settings(self.settings)
         self.job = Job(self, self.nsp.get()); self.build_btn.set(False); self.stop_btn.set(True); self.set_pill('Building', AMBER); self.job.start()
     def stop(self):
@@ -336,6 +388,9 @@ class App(tk.Tk):
                     self.build_btn.set(True); self.stop_btn.set(False); self.stage.config(text='')
                     self.set_pill('Done' if v else 'Stopped', GREEN if v else RED)
                 elif kind == 'share': self.start_share(v)
+                elif kind == 'setupdone':
+                    self.setup_busy = False; cmd, rc = v; self.set_pill('Ready' if not rc else f'Setup {cmd} failed', GREEN if not rc else RED)
+                    self.log(f'setup {cmd}: ' + ('done' if not rc else 'FAILED (see the lines above)')); self.open_setup()
                 elif kind == 'link':
                     self.link.config(text=f'On the iPhone (same Wi-Fi), open in Safari:   {v}')
                     self.link.bind('<Button-1>', lambda e, u=v: (self.clipboard_clear(), self.clipboard_append(u), self.log(f'copied {u}')))

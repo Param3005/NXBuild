@@ -1,0 +1,101 @@
+diff --git b/dm/gfx/nvn/msl_group.h b/dm/gfx/nvn/msl_group.h
+new file mode 100644
+index 0000000..5919170
+--- /dev/null
++++ b/dm/gfx/nvn/msl_group.h
+@@ -0,0 +1,46 @@
++// A shader's files packed as one compressed group inside the library image (Pokopia/ipa-merge-tool/pack_shaders.py). The image keeps its format (DMROMFS1): the entries of one shader's files all point at
++// the same stored bytes, a group, and the group's own table says where each file lies in the unpacked bytes. The files every load needs come first, so only the front of a group is unpacked for them.
++//   "DMSHGRP1", u32 codec (1 = LZMA, an .xz stream), u32 files, u32 unpacked size, u32 CRC-32 of the unpacked bytes (for the tools), files x { char suffix[16] (the name after the 16-digit key), u32 offset, u32 size }, then the stream
++// A file that does not start with the magic is stored as it is, so an image made before this one works unchanged. No system headers here beyond the C library and compression.h: the tests build it on any system
++#pragma once
++#include <compression.h>
++#include <errno.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++typedef struct { char magic[8]; uint32_t codec, files, raw, crc; } msl_group;
++typedef struct { char suffix[16]; uint32_t off, size; } msl_group_file;
++_Static_assert(sizeof(msl_group) == 24 && sizeof(msl_group_file) == 24, "shader group layout");
++
++static int msl_is_group(const void *p, size_t n) { return n >= sizeof(msl_group) && !memcmp(p, "DMSHGRP1", 8); }
++
++// The file called name (<16-digit key><suffix>) out of the group at p: 1 with its bytes in *out (the caller frees them), 0 with errno set (ENOENT: not in the group, EINVAL: damaged)
++static int msl_group_get(const void *p, size_t n, const char *name, void **out, size_t *out_size) {
++    msl_group g; size_t len = strlen(name); errno = EINVAL;
++    if (!msl_is_group(p, n) || len <= 16 || len - 16 > 16) return 0;
++    memcpy(&g, p, sizeof g);
++    if (g.codec != 1 || !g.files || g.files > 64 || g.raw > (256u << 20)) return 0;
++    size_t head = sizeof g + g.files * sizeof(msl_group_file);
++    if (head >= n) return 0;
++    msl_group_file f; int found = 0;
++    for (uint32_t k = 0; k < g.files && !found; k++) {
++        memcpy(&f, (const char *)p + sizeof g + k * sizeof f, sizeof f);
++        found = !strncmp(f.suffix, name + 16, 16);
++    }
++    if (!found) { errno = ENOENT; return 0; }
++    if (!f.size || f.off > g.raw || f.size > g.raw - f.off) return 0;
++    const uint8_t *z = (const uint8_t *)p + head; size_t zn = n - head, want = (size_t)f.off + f.size;
++    uint8_t *b = malloc(want);
++    if (!b) { errno = ENOMEM; return 0; }
++    if (compression_decode_buffer(b, want, z, zn, NULL, COMPRESSION_LZMA) != want) {   // the front alone, or, should a decoder refuse to stop early, the whole group
++        free(b);
++        if (!(b = malloc(g.raw))) { errno = ENOMEM; return 0; }
++        if (compression_decode_buffer(b, g.raw, z, zn, NULL, COMPRESSION_LZMA) != g.raw) { free(b); errno = EINVAL; return 0; }
++    }
++    // the file's own bytes alone are kept: a library may live as long as the game
++    if (f.off) memmove(b, b + f.off, f.size);
++    void *s = realloc(b, f.size);
++    *out = s ? s : b; *out_size = f.size;
++    return 1;
++}
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index ec9d3d6..7c62d71 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -36,6 +36,7 @@
+ #include "nvn_primitive.h"
+ #include "nvn_timestamp.h"
+ #include "msl_image.h"
++#include "msl_group.h"
+ #include "dmsh_chain.h"   // DMSH_CHAIN: the translation chain version of the B shader library expected by this source tree, one for every game (beside this file, tools/dmsh_chain.py --header)
+ #include "game_profile.h"   // game profile constants (profile id, the profile's switches)
+ // Texture slot table per stage: 0-127 the combined handles (nvnCommandBufferBindTexture), 128-255 the separate texture binds (NVN_SEPTEX_SLOT0, nvn_obj.h)
+@@ -5917,11 +5918,22 @@ static const img_ent *msl_image_file(NSString *path, romfs_img **img) {
+     *img = m;
+     return m ? msl_image_find(m, path.lastPathComponent.UTF8String) : NULL;
+ }
++static void msl_packed_note(void) { static _Atomic int said; if (!atomic_exchange(&said, 1)) MLOG("shader libraries: packed (LZMA groups), first file unpacked"); }
+ static NSData *msl_data(NSString *path) {   // a file of the library, nil when it has none
+     NSData *d = [NSData dataWithContentsOfFile:path];
+     if (d) return d;
+     romfs_img *m; const img_ent *x = msl_image_file(path, &m);
+     if (!x) return nil;
++    msl_map f;
++    if (!msl_image_map(m, x, &f)) return nil;
++    if (msl_is_group(f.data, f.size)) {   // packed (msl_group.h)
++        void *b; size_t n; int ok = msl_group_get(f.data, f.size, path.lastPathComponent.UTF8String, &b, &n), e = errno;
++        munmap(f.base, f.base_len);
++        if (!ok) { MLOG("[RED] packed shader file %s cannot be unpacked: %s", path.lastPathComponent.UTF8String, strerror(e)); return nil; }
++        msl_packed_note();
++        return [NSData dataWithBytesNoCopy:b length:n freeWhenDone:YES];
++    }
++    munmap(f.base, f.base_len);
+     NSMutableData *o = [NSMutableData dataWithLength:(NSUInteger)x->b];
+     return romfs_image_read(m->fd, o.mutableBytes, (size_t)x->b, (off_t)x->a) ? o : nil;
+ }
+@@ -6152,6 +6164,13 @@ static id<MTLLibrary> lib_from_file_(NSString *path, NSError **err) {
+         int open_errno = errno; romfs_img *img; const img_ent *x = msl_image_file(path, &img); msl_map f;
+         if (x && msl_image_map(img, x, &f)) {
+             void *base = f.base; size_t base_len = f.base_len;
++            if (msl_is_group(f.data, f.size)) {   // packed (msl_group.h): unpacked into memory of its own, which the library's data object frees
++                void *b; size_t n; int ok = msl_group_get(f.data, f.size, path.lastPathComponent.UTF8String, &b, &n), e = errno;
++                munmap(base, base_len);
++                if (!ok) { if (err) *err = [NSError errorWithDomain:NSPOSIXErrorDomain code:e userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"cannot unpack %@ (%s)", path, strerror(e)]}]; return nil; }
++                msl_packed_note();
++                return [g_dev newLibraryWithData:dispatch_data_create(b, n, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ free(b); }) error:err];
++            }
+             dispatch_data_t d = dispatch_data_create(f.data, f.size, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ munmap(base, base_len); });
+             return [g_dev newLibraryWithData:d error:err];
+         }

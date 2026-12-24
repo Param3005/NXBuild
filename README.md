@@ -28,16 +28,31 @@ deleted, and everything ends up as one IPA plus, for large games, one shader fil
 
 A live log is always shown (and kept as `nxbuild.log` in the game's folder).
 
-## Requirements (Windows)
+## Setup (Windows)
 
-- Python 3.12 (`py -3.12`) with Pillow only for the icon (not needed to run)
-- [NS Port Builder](https://github.com/LNPANDY/NX2Apple) installed (its Python, the iPhoneOS SDK, the Windows build tools)
-- An NX2Apple checkout for the shader tools, and one with the packed-shader reader (`engine/dm/gfx/nvn/msl_group.h`) for the app
-- The SPIRV-Cross revision NX2Apple pins, and Apple's Metal Developer Tools for Windows
-- **Your own** `prod.keys` (and `title.keys`), dumped from your own console, and your own game dumps
+Open NXBuild: the **Setup** window opens by itself when something is missing and installs what it can with one click.
 
-Paths are found automatically where possible; anything else goes in `%LOCALAPPDATA%\NXBuild\paths.json`
-(see `nxb_paths.py` for the keys). Nothing of a particular PC is written in the code.
+| Needed | How |
+|---|---|
+| NX2Apple engine | **Get NX2Apple**: clones [NX2Apple](https://github.com/LNPANDY/NX2Apple) at the version NXBuild is proven with (`791b54e`), syncs its engine and applies NXBuild's two patches (below). Result: shader chain `e8a3f8915140`, file for file the engine that built and ran the test games |
+| Shader translator | **Build translator** (.NET 10 SDK + Visual Studio / Build Tools with "Desktop development with C++") |
+| SPIRV-Cross `vulkan-sdk-1.4.363.0` | **Build SPIRV-Cross** (CMake, e.g. the one in Visual Studio, + the C++ tools) |
+| NS Port Builder | install it from NX2Apple's releases and open it once (NXBuild uses its Python and build tools); it downloads the iPhoneOS SDK |
+| Apple Metal Developer Tools for Windows | Apple's download page (free Apple account) |
+| Python 3.12 (`py -3.12`), git | python.org, git-scm.com |
+| **Your own** `prod.keys` / `title.keys` | dumped from your own console; **Add prod.keys** stores them once |
+
+Anything installed elsewhere goes in `%LOCALAPPDATA%\NXBuild\paths.json` (keys in `nxb_paths.py`). Nothing of a particular PC is in the code.
+The command line does the same: `py -3.12 tools/setup_deps.py check | nx2apple | xlate | spirv`.
+
+### The two NX2Apple patches (`patches/`, MIT like NX2Apple)
+
+- `nx2apple-windows-engine.patch`: Windows fixes of the shader tools (21 files: the MSL rewrite and its compiler-warning clean-up, the compiler / Metal cache handling, the tool checks, the chain header). Made while building a 131,426-shader game on Windows.
+- `nx2apple-packed-shaders.patch`: `dm/gfx/nvn/msl_group.h` and its use in `nvn_mtl.m`, so the app reads the packed (LZMA) shader files NXBuild makes.
+
+A newer NX2Apple needs both made again; Setup refuses a patch that does not fit (it never half-applies one).
+
+See **[docs/GUIDE.md](docs/GUIDE.md)** for the phone, storage, iPhone models and what the log lines mean.
 
 ## Use
 

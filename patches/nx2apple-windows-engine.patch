@@ -1,0 +1,1753 @@
+diff --git a/dm/gfx/nvn/dmsh_chain.h b/dm/gfx/nvn/dmsh_chain.h
+index 3338ce7..c42f15a 100644
+--- a/dm/gfx/nvn/dmsh_chain.h
++++ b/dm/gfx/nvn/dmsh_chain.h
+@@ -1,3 +1,3 @@
+ // Generated file (dm/gfx/tools/dmsh_chain.py --header): the B shader library translation chain version this source tree expects (default options), one for every game;
+ // the host loads only <library dir>/b-<V>/. Run dmsh_chain.py --header after changing the chain's tools and commit this file with the change
+-#define DMSH_CHAIN "d24f05cf9d78"
++#define DMSH_CHAIN "e8a3f8915140"
+diff --git a/dm/gfx/tests/test_dmsh_border.py b/dm/gfx/tests/test_dmsh_border.py
+index b6dfc8b..47422c7 100644
+--- a/dm/gfx/tests/test_dmsh_border.py
++++ b/dm/gfx/tests/test_dmsh_border.py
+@@ -97,6 +97,19 @@ fragment main0_out main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[b
+ '''
+ 
+ 
++
++DEPTH = HEAD + '''struct spvDescriptorSetBuffer0
++{
++    depth2d<float> fp_t_depth [[id(0)]];
++    sampler fp_t_depthSmplr [[id(1)]];
++};
++
++fragment void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]])
++{
++    float _10 = spvDescriptorSet0.fp_t_depth.sample(spvDescriptorSet0.fp_t_depthSmplr, float2(0.5));
++}
++'''
++
+ def members(msl):
+     body = re.search(r'struct spvDescriptorSetBuffer0\s*\{(.*?)\};', msl, re.S).group(1)
+     return [(m.group(1), m.group(2), int(m.group(3))) for m in re.finditer(r'^\s*(.+?)\s+(\w+)\s*\[\[id\((\d+)\)\]\];', body, re.M)]
+@@ -136,6 +149,15 @@ class Rewrite(unittest.TestCase):
+         self.assertIn('sampler fp_t_tcb_9Smplr' + abi.BORDER_TWIN + ' [[id(5)]];', body, 'after the image at id 4, which has raster_order_group')
+         self.assertIn(abi.BORDER_MEMBER + ' [[id(6)]];', body)
+ 
++    def test_bmix_overloads_match_sample_type(self):
++        colour = border_emu(GRASS)
++        self.assertIn('float4 dm_bmix(float4 r, float4 w, float4 k)', colour)
++        self.assertNotIn('float dm_bmix(float r, float w, float4 k)', colour)
++
++        depth = border_emu(DEPTH)
++        self.assertIn('float dm_bmix(float r, float w, float4 k)', depth)
++        self.assertNotIn('float4 dm_bmix(float4 r, float4 w, float4 k)', depth)
++
+     def test_unchanged_without_samples(self):
+         src = HEAD + 'struct spvDescriptorSetBuffer0\n{\n    texture2d<float> fp_t_tcb_8 [[id(0)]];\n};\n\nfragment void main0() {}\n'
+         self.assertEqual(border_emu(src), src)
+@@ -161,7 +183,7 @@ class Rewrite(unittest.TestCase):
+     def test_compiles(self):
+         with tempfile.TemporaryDirectory() as directory:
+             root = Path(directory)
+-            for name, src in (('grass', GRASS), ('kernel', KERNEL), ('integer', INTEGER)):
++            for name, src in (('grass', GRASS), ('kernel', KERNEL), ('integer', INTEGER), ('depth', DEPTH)):
+                 msl = root / (name + '.metal'); msl.write_text(border_emu(src))
+                 for sdk in ('macosx', 'iphoneos'):
+                     with self.subTest(shader=name, sdk=sdk):
+diff --git a/dm/gfx/tests/test_dmsh_control_flow.py b/dm/gfx/tests/test_dmsh_control_flow.py
+index 1740e6e..3f32d49 100644
+--- a/dm/gfx/tests/test_dmsh_control_flow.py
++++ b/dm/gfx/tests/test_dmsh_control_flow.py
+@@ -1,4 +1,4 @@
+-#!/usr/bin/env python3
++﻿#!/usr/bin/env python3
+ """Control flow through the offline translator (dmsh_xlate, arch sm86): forward jumps must not come out as loops, and a jump table must stop where the next one starts.
+ A loop the program does not have costs Metal's compilers dearly: Splatoon Raiders' uber shaders, with neither fix, took hours in the front end and crashed the GPU compiler.
+ Needs DMSH_TEST_XLATE (the translator) like the other translator tests."""
+@@ -6,6 +6,10 @@ import json, os, re, struct, subprocess, sys, tempfile, unittest
+ from pathlib import Path
+ 
+ TOOLS = Path(__file__).resolve().parents[1] / 'tools'
++SPIRV_CROSS = Path(os.environ.get(
++    'DMSH_TEST_SPIRV_CROSS',
++    str(TOOLS / 'spirv_cross_bin/spirv-cross')
++))
+ SIZE = 16   # an instruction's bytes
+ PT = 7      # the predicate that is always true
+ EXIT = (0x000fea0003800000, 0x000000000000794d)   # hi, lo
+@@ -48,7 +52,7 @@ class ControlFlow(unittest.TestCase):
+             self.assertTrue((work / 'k.spv').exists(), r.stdout + r.stderr)
+             sys.path.insert(0, str(TOOLS)); import dmsh_geometry
+             dmsh_geometry.flatten_sets(work / 'k.spv')
+-            r = subprocess.run([str(TOOLS / 'spirv_cross_bin/spirv-cross'), '--msl', '--msl-version', '20300', '--msl-argument-buffers', str(work / 'k.spv')], capture_output=True, text=True)
++            r = subprocess.run([str(SPIRV_CROSS), '--msl', '--msl-version', '20300', '--msl-argument-buffers', str(work / 'k.spv')], capture_output=True, text=True)
+             self.assertEqual(r.returncode, 0, r.stderr)
+             return r.stdout
+ 
+@@ -99,7 +103,7 @@ class ControlFlow(unittest.TestCase):
+     def test_table_loaded_in_a_block_split_later(self):
+         # 0: work; 1: LDC R1, c1[R2 + 0]; 2: if (P0) jump to 5; 3: if (P1) jump back to 1; 4: exit; 5: BRX R1 to 6 or 7; 6: jump to 8; 7: work; 8: exit.
+         # Block 0..2 is decoded whole before the jump back splits it at 1, and the split left the BRX's predecessor naming 0..0, which has no LDC: "BRX with no
+-        # target found in the c1 jump table" (16 pixel shaders of Pokémon Pokopia)
++        # target found in the c1 jump table" (16 pixel shaders of PokÃ©mon Pokopia)
+         anchor = 6 * SIZE
+         program = [WORK, ldc(1, 2, 0), bra(2, 5, pred=0), bra(3, 1, pred=1), EXIT, branch(0x949, 0, ra=1), bra(6, 8), WORK, EXIT]
+         words = [t * SIZE - anchor for t in (6, 7)]
+@@ -123,3 +127,6 @@ class ControlFlow(unittest.TestCase):
+ 
+ if __name__ == '__main__':
+     unittest.main()
++
++
++
+diff --git a/dm/gfx/tests/test_dmsh_geometry.py b/dm/gfx/tests/test_dmsh_geometry.py
+index e975c4a..b61f58f 100644
+--- a/dm/gfx/tests/test_dmsh_geometry.py
++++ b/dm/gfx/tests/test_dmsh_geometry.py
+@@ -11,6 +11,10 @@ import sys
+ import tempfile
+ import unittest
+ 
++SPIRV_CROSS = Path(os.environ.get(
++    'DMSH_TEST_SPIRV_CROSS',
++    str(Path(__file__).resolve().parents[1] / 'tools/spirv_cross_bin/spirv-cross')
++))
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+ import dmsh_geometry, dmsh_mesh
+ 
+@@ -222,7 +226,7 @@ class PassthroughCompiler(unittest.TestCase):
+             for t, job in enumerate(jobs):
+                 with self.subTest(topology=t):
+                     spv = work / f'pass{t}.spv'; dmsh_geometry.flatten_sets(spv)
+-                    r = subprocess.run([str(Path(__file__).resolve().parents[1] / 'tools/spirv_cross_bin/spirv-cross'), '--msl', '--msl-version', '20300', '--msl-argument-buffers',
++                    r = subprocess.run([str(SPIRV_CROSS), '--msl', '--msl-version', '20300', '--msl-argument-buffers',
+                                         '--msl-texture-buffer-native', str(spv)], capture_output=True, text=True)
+                     self.assertEqual(r.returncode, 0, r.stderr)
+                     src = dmsh_geometry.capture_input(dmsh_geometry.topology_pointer(r.stdout))
+@@ -234,12 +238,13 @@ class PassthroughCompiler(unittest.TestCase):
+                                       geometry=dict(layout, stride=res['geometry_stride']))
+                     (work / f'pass{t}.json').write_text(json.dumps(reflection))
+                     metal = work / f'pass{t}.metal'; metal.write_text(src)
+-                    for sdk in ('macosx', 'iphoneos'):
+-                        air = work / f'pass{t}.{sdk}.air'
+-                        r = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '-fmodules-cache-path=' + d + '/modules',
+-                                            '-c', str(metal), '-o', str(air)], capture_output=True, text=True)
+-                        self.assertEqual(r.returncode, 0, r.stderr)
+-                        subprocess.run(['xcrun', '-sdk', sdk, 'metallib', str(air), '-o', str(work / f'pass{t}.{sdk}.metallib')], check=True, capture_output=True)
++                    if sys.platform == 'darwin' and shutil.which('xcrun'):
++                        for sdk in ('macosx', 'iphoneos'):
++                            air = work / f'pass{t}.{sdk}.air'
++                            r = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '-fmodules-cache-path=' + d + '/modules',
++                                                '-c', str(metal), '-o', str(air)], capture_output=True, text=True)
++                            self.assertEqual(r.returncode, 0, r.stderr)
++                            subprocess.run(['xcrun', '-sdk', sdk, 'metallib', str(air), '-o', str(work / f'pass{t}.{sdk}.metallib')], check=True, capture_output=True)
+             if os.environ.get('DM_TEST_GEOMETRY'):
+                 r = subprocess.run([os.environ['DM_TEST_GEOMETRY'], '--passthrough-kernels', d], capture_output=True, text=True)
+                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+@@ -467,7 +472,7 @@ class MeshPassthrough(unittest.TestCase):
+             (work / 'jobs.json').write_text(json.dumps([job]))
+             subprocess.run([os.environ['DMSH_TEST_XLATE'], str(work / 'jobs.json'), directory], check=True, capture_output=True)
+             spv = work / 'pid.spv'; dmsh_geometry.flatten_sets(spv)
+-            r = subprocess.run([str(root / 'dm/gfx/tools/spirv_cross_bin/spirv-cross'), '--msl', '--msl-version', '20300',
++            r = subprocess.run([str(SPIRV_CROSS), '--msl', '--msl-version', '20300',
+                                 '--msl-argument-buffers', '--msl-texture-buffer-native', str(spv)], check=True, capture_output=True, text=True)
+             full = dmsh_geometry.topology_pointer(r.stdout)
+             metadata = json.loads((work / 'pid.res.json').read_text())
+@@ -524,7 +529,7 @@ class ComputeSplitPrimitiveId(unittest.TestCase):
+             sources = []
+             for job in jobs:
+                 key = job['key']; spv = work / (key + '.spv'); dmsh_geometry.flatten_sets(spv)
+-                result = subprocess.run([str(root / 'dm/gfx/tools/spirv_cross_bin/spirv-cross'), '--msl', '--msl-version', '20300', '--msl-argument-buffers', '--msl-texture-buffer-native', str(spv)], check=True, capture_output=True, text=True)
++                result = subprocess.run([str(SPIRV_CROSS), '--msl', '--msl-version', '20300', '--msl-argument-buffers', '--msl-texture-buffer-native', str(spv)], check=True, capture_output=True, text=True)
+                 source = dmsh_geometry.capture_input(dmsh_geometry.topology_pointer(result.stdout))
+                 # ABI check also runs on CI hosts without a Metal device and
+                 # catches a stale translator DLL that omits the primitive base.
+diff --git a/dm/gfx/tests/test_dmsh_pull.py b/dm/gfx/tests/test_dmsh_pull.py
+index 6e03c4c..596fe91 100644
+--- a/dm/gfx/tests/test_dmsh_pull.py
++++ b/dm/gfx/tests/test_dmsh_pull.py
+@@ -20,17 +20,24 @@ def shader(types, extra='', ids='', tf=False, gs=False):
+            'struct main0_in\n{\n' + ins.rstrip('\n') + '\n};\n' + extra)
+     src += main('main0') + main('main0_z')
+     if tf: src += '\nvertex void main0_tf(main0_in in [[stage_in]], constant float4& u [[buffer(0)]], uint dm_vid [[vertex_id]], device uint* dm_tf0 [[buffer(8)]])\n{\n    dm_tf0[dm_vid] = 0u;\n}\n'
+-    if gs: src += '\nvertex void main0_gs(main0_in in [[stage_in]], constant float4& u [[buffer(0)]], uint dm_vid [[vertex_id]])\n{\n    (void)in;\n}\n'
++    if gs:
++        src += '\nstruct dm_geometry_capture { device uint* dst; uint4 info; uint stride; short slot[144]; };\n'
++        src += 'static inline void dm_cw(constant dm_geometry_capture& g, device uint* p, uint k, uint v) { short s = g.slot[k]; if (s >= 0) p[s] = v; }\n'
++        src += '\nvertex void main0_gs(main0_in in [[stage_in]], constant dm_geometry_capture& dm_gs [[buffer(15)]], device uint* dm_p [[buffer(14)]], uint dm_vid [[vertex_id]])\n{\n    dm_cw(dm_gs, dm_p, 0u, 0u);\n}\n'
+     return src
+ 
+ class PullingInputs(unittest.TestCase):
+     def compiles(self, msl):
+         with tempfile.TemporaryDirectory(prefix='dmsh_pull_test_') as d:
+             p = Path(d) / 'v.metal'; p.write_text(msl)
++            if sys.platform == 'win32':
++                sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'dm/ios/tools'))
++                import ios_metal
++                ios_metal.compile(str(p), str(Path(d) / 'v.air'), str(Path(d) / 'v.metallib'))
++                return
+             for sdk in ('macosx', 'iphoneos'):
+                 r = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '-c', '-fpreserve-invariance', str(p), '-o', str(Path(d) / f'v.{sdk}.air')], capture_output=True, text=True)
+                 self.assertEqual(r.returncode, 0, f'{sdk}: {r.stderr[:600]}')
+-
+     def test_inputs_through_the_layout_block(self):
+         v, info = dmsh_pull.variant(shader(['float4', 'uint4', 'int4']))
+         self.assertEqual(info, {'entry': 'main0', 'entry_z': 'main0_z', 'slot': 16, 'inputs': [0, 1, 2]})
+@@ -50,9 +57,23 @@ class PullingInputs(unittest.TestCase):
+ 
+     def test_other_entry_points_left_out(self):
+         v, info = dmsh_pull.variant(shader(['float4', 'float4'], tf=True, gs=True))
+-        self.assertNotIn('main0_tf', v); self.assertNotIn('main0_gs', v)
++        self.assertNotIn('main0_tf', v)
++        self.assertNotIn('main0_gs', v)
++        self.assertNotIn('dm_geometry_capture', v)
++        self.assertNotIn('dm_cw(', v)
+         self.compiles(v)
+ 
++    def test_geometry_capture_support_removed_from_pulling_variant(self):
++        v, info = dmsh_pull.variant(shader(['float4'], gs=True))
++        self.assertIsNotNone(v, info)
++        self.assertEqual(info['entry'], 'main0')
++        self.assertEqual(info['entry_z'], 'main0_z')
++        self.assertIn('vertex main0_out main0(', v)
++        self.assertIn('vertex main0_out main0_z(', v)
++        self.assertNotIn('main0_gs', v)
++        self.assertNotIn('dm_geometry_capture', v)
++        self.assertNotIn('dm_cw(', v)
++
+     def test_declined(self):
+         no_input = shader(['float4']).replace('struct main0_in\n{\n    float4 m_0 [[attribute(0)]];\n};\n', '').replace('main0_in in [[stage_in]], ', '')
+         self.assertEqual(dmsh_pull.variant(no_input), (None, 'no stage input'))
+diff --git a/dm/gfx/tools/dmsh_build.py b/dm/gfx/tools/dmsh_build.py
+index 1e67117..5fb357b 100644
+--- a/dm/gfx/tools/dmsh_build.py
++++ b/dm/gfx/tools/dmsh_build.py
+@@ -14,6 +14,24 @@
+ # a [RED] line per shader that built but lost something (shader_regressions.report_losses), which does not change the exit status
+ import atexit, inspect, multiprocessing, os, re, sys, json, mmap, struct, hashlib, shutil, subprocess, tempfile, time, collections, threading, concurrent.futures as cf
+ import dmsh_geometry, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
++
++def _read_text(path):
++    with open(path, 'r') as f: return f.read()
++
++def _read_bytes(path):
++    with open(path, 'rb') as f: return f.read()
++
++def _write_text(path, data):
++    with open(path, 'w') as f: f.write(data)
++
++def _write_bytes(path, data):
++    with open(path, 'wb') as f: f.write(data)
++
++def _read_json(path):
++    with open(path, 'r') as f: return json.load(f)
++
++def _write_json(path, value, **kwargs):
++    with open(path, 'w') as f: json.dump(value, f, **kwargs)
+ DM_ROOT = os.environ.get('DM_ROOT') or os.path.expanduser('~/dm-work')   # Workspace root (game files, build outputs and run artifacts are all under it)
+ HOME = os.path.expanduser('~')
+ dm_dir, out = sys.argv[1:3]; want = set(sys.argv[3:]); cache_root = out
+@@ -22,7 +40,7 @@ _bad = tool_lock.check_tools()
+ if _bad: sys.exit('\n'.join('[RED] translation chain tools do not match the lock file: ' + b for b in _bad) + '\n(if the tools changed, run tool_lock.py --update-lock and commit the lock file; if the translator just was not rebuilt, rebuild it)')
+ CHAIN = dmsh_chain.version(); out = os.path.join(out, 'b-' + CHAIN)
+ GAME = dmsh_chain.load_game()   # the current game profile (DM_GAME): the tables come from here
+-if f'"{CHAIN}"' not in open(dmsh_chain.HEADER).read(): sys.exit(f'[RED] {dmsh_chain.HEADER} does not hold the current translation chain version {CHAIN}: run dmsh_chain.py --header first and commit it (otherwise the host cannot find these libraries)')
++if f'"{CHAIN}"' not in _read_text(dmsh_chain.HEADER): sys.exit(f'[RED] {dmsh_chain.HEADER} does not hold the current translation chain version {CHAIN}: run dmsh_chain.py --header first and commit it (otherwise the host cannot find these libraries)')
+ INPUTS = dmsh_chain.inputs(GAME)   # the digest of the profile's inputs, which a full build stamps on its libraries (b-<V>/inputs.tsv)
+ XLATE = os.environ.get('XLATE', os.path.join(dmsh_chain.XLATE_DIR, 'dmsh_xlate'))
+ SPIRV_CROSS = dmsh_chain.SPIRV_CROSS   # the in-repo build the lock records
+@@ -46,9 +64,9 @@ for _d in [out] + ([IOSOUT] if IOSOUT else []):   # one chain version serves eve
+     if _g and _g != GAME.id: sys.exit(f'[RED] {_d} holds the shader libraries of game {_g}, not {GAME.id}: give each game its own output directory')
+ MAP = str(GAME.table('shader_map.tsv'))
+ BF_WANT_FILE = str(GAME.table('bf_want.tsv'))
+-BF_WANT = {line.strip() for line in open(BF_WANT_FILE) if line.strip() and not line.lstrip().startswith('#')} if os.path.exists(BF_WANT_FILE) else set()
++BF_WANT = {line.strip() for line in _read_text(BF_WANT_FILE).splitlines() if line.strip() and not line.lstrip().startswith('#')} if os.path.exists(BF_WANT_FILE) else set()
+ DUAL_WANT_FILE = str(GAME.table('dual_want.tsv'))   # pixel shaders a pipeline blends with their output 1 as the second source (see fs_dual), produced by the host (DM_NVN_DUAL_WANT)
+-DUAL_WANT = {line.split()[0] for line in open(DUAL_WANT_FILE) if line.strip() and not line.lstrip().startswith('#')} if os.path.exists(DUAL_WANT_FILE) else set()
++DUAL_WANT = {line.split()[0] for line in _read_text(DUAL_WANT_FILE).splitlines() if line.strip() and not line.lstrip().startswith('#')} if os.path.exists(DUAL_WANT_FILE) else set()
+ XC = ['--msl', '--msl-version', '20300', '--msl-argument-buffers', '--msl-texture-buffer-native', '--msl-pad-fragment-output']
+ 
+ STORE = shader_cache.Store(os.environ.get('DMSH_CAS', os.path.join(cache_root, 'cas.db')))
+@@ -71,8 +89,14 @@ MAC_RECORD = ' '.join(MAC_METAL) + '; xcrun -sdk macosx metallib'
+ # (as SDKROOT), and the outputs are the same bytes (.air and .metallib, checked on Odyssey's shaders); without it the driver targets the running macOS, not the SDK, and they differ.
+ # MAC_RECORD names the xcrun command, which runs the same compiler
+ def xcrun_out(*args): return subprocess.run(['xcrun', '-sdk', 'macosx', *args], capture_output=True, text=True, check=True).stdout.strip()
+-MAC_RUN = [xcrun_out('-f', 'metal'), '-isysroot', xcrun_out('--show-sdk-path'), *MAC_METAL[4:]]
+-MAC_LINK = [xcrun_out('-f', 'metallib')]
++if 'mac' in TARGETS:
++    if os.name == 'nt':
++        sys.exit('[RED] Windows build supports DMSH_TARGETS=ios only')
++    MAC_RUN = [xcrun_out('-f', 'metal'), '-isysroot', xcrun_out('--show-sdk-path'), *MAC_METAL[4:]]
++    MAC_LINK = [xcrun_out('-f', 'metallib')]
++else:
++    MAC_RUN = []
++    MAC_LINK = []
+ # -fbracket-depth: the front end stops at 256 nested brackets ("bracket nesting level exceeded maximum of 256"). Ocarina of Time's compute shaders 1f78730053feb036 and e172bd7ec218ab8e
+ # (3.5 MB of MSL each) nest 259 deep in one expression and were left out. A source within the default limit compiles to the same bytes with it (checked on macOS and iOS), so, like the
+ # precompiled header, the records do not name it and the Metal cache keeps its libraries. ios_metal.DEPTH is the same
+@@ -86,7 +110,7 @@ def mac_compile(msl, air, lib):   # same interface as ios_metal.compile; the pre
+ def record_index(path):   # → (an open descriptor, {a record's key: its bytes' (start, end)}): shader_split.py writes each record's key at +0x08, its bytes from its marker to the next one
+     # Scanned through a read-only mapping that is closed again, so no package stays in this process. Pokopia's ps_rdb.bin (4.25 GB) read and cut into its 105,118
+     # records left the process at 8.7 GB, and each fork (every spirv-cross and Metal compile) then took 75 ms instead of 3 with the GIL held: one shader worker at a time (GitHub issue #1036)
+-    fd = os.open(path, os.O_RDONLY); n = os.fstat(fd).st_size
++    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0)); n = os.fstat(fd).st_size
+     if not n: return fd, {}
+     with mmap.mmap(fd, n, access=mmap.ACCESS_READ) as m:
+         offs = [x.start() for x in re.finditer(b'BTCDBTCD', m)] + [n]
+@@ -103,14 +127,14 @@ def atomic_json(path, value):
+     os.replace(tmp, path)
+ 
+ def source_without_rule_bodies():   # this file's code form (dmsh_chain.code_form): no comments, docstrings or formatting, and the rule functions' bodies blanked
+-    return dmsh_chain.code_form(open(__file__, 'r').read(), {f.__name__ for f, _ in RULES})
++    return dmsh_chain.code_form(_read_text(__file__), {f.__name__ for f, _ in RULES})
+ 
+ def shader_rule_source(name):
+     return b''.join(inspect.getsource(f).encode() for f, applies in RULES if applies(name))
+ 
+ def tool_fingerprint():
+     sc = subprocess.run([SPIRV_CROSS, '--version'], capture_output=True, text=True, timeout=30)
+-    return ('lock\0' + open(dmsh_chain.LOCK).read() + '\0options\0' + dmsh_chain.options() +
++    return ('lock\0' + _read_text(dmsh_chain.LOCK) + '\0options\0' + dmsh_chain.options() +
+             '\0xlate\0' + dmsh_chain.xlate_source_sha() + '\0spirv-cross\0' + sc.stdout + sc.stderr +
+             '\0xc\0' + repr(XC) + '\0mac\0' + MAC_RECORD + '\0ios\0' + (ios_metal.RECORD if IOSOUT else '') + '\0metal\0' + METAL_FP)
+ 
+@@ -243,7 +267,7 @@ def publish_cache(key, digest, rule_fp, code_fp):
+             for name in names:
+                 src = os.path.join(out if label == 'mac' else IOSOUT, name)
+                 if name.endswith('.json'):
+-                    value = json.load(open(src)); value.pop('fetch', None); value.pop('vin', None); value.pop('pull', None); value.pop('alpha', None); value.pop('logic', None)   # the side libraries are made again from the restored MSL (ps_libraries, vin_finish, pull_finish)
++                    value = _read_json(src); value.pop('fetch', None); value.pop('vin', None); value.pop('pull', None); value.pop('alpha', None); value.pop('logic', None)   # the side libraries are made again from the restored MSL (ps_libraries, vin_finish, pull_finish)
+                     STORE.put(f'{root}/{label}/{name}', json.dumps(value, ensure_ascii=False, indent=1).encode())
+                 else: STORE.put_file(f'{root}/{label}/{name}', src)
+         STORE.put(cache_meta_path(key), json.dumps({'digest': digest, 'rule_fp': rule_fp, 'code_fp': code_fp}).encode())
+@@ -273,7 +297,7 @@ def pull_finish(key, full, refl):
+         PULL_STATS['no stage input' if info == 'no stage input' else 'not generated'] += 1
+         if info != 'no stage input': print(f'[RED] {key}: no pulling library ({info}): its pipelines are always built for the draw\'s vertex layout', flush=True)
+         drop(); return refl
+-    msl = os.path.join(w, key + '_bp.metal'); open(msl, 'w').write(v)
++    msl = os.path.join(w, key + '_bp.metal'); _write_text(msl, v)
+     try:
+         if 'mac' in TARGETS: MTL.compile('mac', msl, libs[0])
+         if IOSOUT and IOS_PULL: MTL.compile('ios', msl, libs[1])
+@@ -302,7 +326,7 @@ def vin_finish(key, full, refl):
+         if shadows != 'no integer input': VIN_STATS['not generated'] += 1; print(f'[RED] {key}: no shadow-input library ({shadows}): its integer inputs keep the CPU conversion', flush=True)
+         drop(); return refl
+     VIN_STATS['generated'] += 1
+-    msl = os.path.join(w, key + '_bv.metal'); open(msl, 'w').write(v)
++    msl = os.path.join(w, key + '_bv.metal'); _write_text(msl, v)
+     try:
+         if 'mac' in TARGETS: MTL.compile('mac', msl, libs[0])
+         if IOSOUT: MTL.compile('ios', msl, libs[1])
+@@ -335,7 +359,7 @@ def ps_libraries(key, msl, full, bindings):
+     for unit, fetch in ([(folded, fmeta)] if folded else []) + ([(src, None)] if src else []):
+         names = ['_b'] + (['_bx'] if side else []) + (['_bf'] if fetch else [])
+         groups = ([side] if side else []) + ([{'main0_f'}] if fetch else [])
+-        u = os.path.join(w, key + '_bu.metal'); open(u, 'w').write(unit)
++        u = os.path.join(w, key + '_bu.metal'); _write_text(u, unit)
+         try:
+             for t, d in targets: MTL.compile_split(t, u, [os.path.join(d, key + n + '.metallib') for n in names], lambda lib, groups=groups: dmsh_side.cut(lib, *groups))
+         except (subprocess.CalledProcessError, ValueError) as e:
+@@ -355,18 +379,22 @@ def ps_libraries(key, msl, full, bindings):
+ 
+ pc_of, loc = {}, {}
+ MAP_ROWS, MAP_CONFLICT_ROWS = {}, {}
+-for raw in open(MAP, 'rb'):
+-    c = raw.rstrip(b'\n').split(b'\t')
+-    if len(c) > 4: MAP_ROWS.setdefault(c[3].decode(), raw)
+-for raw in open(MAP + '.conflicts.tsv', 'rb'):
+-    c = raw.rstrip(b'\n').split(b'\t')
+-    if len(c) > 1 and not raw.startswith((b'#', b'dm_')): MAP_CONFLICT_ROWS.setdefault(c[0].decode(), raw)
+-for ln in open(MAP):
+-    c = ln.rstrip('\n').split('\t')
+-    if len(c) > 4 and c[0].endswith('.bin'): pc_of.setdefault(c[3], c[4]); loc.setdefault(c[3], (c[0], int(c[1])))
+-for ln in open(MAP + '.conflicts.tsv'):
+-    c = ln.rstrip('\n').split('\t')
+-    if len(c) > 1 and not ln.startswith('#') and not ln.startswith('dm_') and c[0] in pc_of: pc_of[c[0]] = c[1]
++with open(MAP, 'rb') as f:
++    for raw in f:
++        c = raw.rstrip(b'\n').split(b'\t')
++        if len(c) > 4: MAP_ROWS.setdefault(c[3].decode(), raw)
++with open(MAP + '.conflicts.tsv', 'rb') as f:
++    for raw in f:
++        c = raw.rstrip(b'\n').split(b'\t')
++        if len(c) > 1 and not raw.startswith((b'#', b'dm_')): MAP_CONFLICT_ROWS.setdefault(c[0].decode(), raw)
++with open(MAP) as f:
++    for ln in f:
++        c = ln.rstrip('\n').split('\t')
++        if len(c) > 4 and c[0].endswith('.bin'): pc_of.setdefault(c[3], c[4]); loc.setdefault(c[3], (c[0], int(c[1])))
++with open(MAP + '.conflicts.tsv') as f:
++    for ln in f:
++        c = ln.rstrip('\n').split('\t')
++        if len(c) > 1 and not ln.startswith('#') and not ln.startswith('dm_') and c[0] in pc_of: pc_of[c[0]] = c[1]
+ 
+ def vertex_ab(key, code, ctl):
+     """A vertex shader in two parts, VertexA + VertexB, as one program (Catherine: Full Body's GLSLC, SDK 8.2.1, GPU code version 1.15, writes every vertex shader so; the other games' are one
+@@ -455,7 +483,7 @@ def job_for(key, name, rec, w):
+         tf = tf_layout(key, rec[ci:]) if stage in ('vs', 'gs') else None
+         if tf: extra['tf'] = tf
+     if stage == 'ps' and early_fragment_tests(rec[ci:], code): extra['early_fragment_tests'] = True
+-    cp = os.path.join(w, key + '.bin'); open(cp, 'wb').write(code)
++    cp = os.path.join(w, key + '.bin'); _write_bytes(cp, code)
+     j = {'key': key, 'stage': stage, 'code': cp, 'tex': {}, 'img': {}, 'attr': {}, 'fout': {}, 'c1': c1.hex(), **extra,
+          'debug': os.environ.get('XLATE_DEBUG', '1') != '0', 'reduced': os.environ.get('XLATE_REDUCED', '1') == '1'}   # translation options (see dmsh_xlate/Program.cs); relaxed precision is on by default (GPU float last-bit error does not enter game state, whole frame −26% on the second Mac)   # c1: used by the translator to read indirect jump tables
+     if extra.get('mesh_stage'): return j, c1   # its threads and memory come from its control section (above)
+@@ -521,7 +549,7 @@ RULES = []   # MSL rewrite rules attached by shader name (function, applicabilit
+ # dmsh_side.py is in it: dmsh_entry's fs_uint and fs_dual write main0's shared body (shared_body).
+ # dmsh_fetch.py is not, but for screen_varyings (raster_facts), nor are the other side libraries' modules: they are made again from the restored MSL on every build (ps_libraries;
+ # test_dmsh_code_fp.py checks this list).
+-CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, dmsh_geometry, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, abi) + ((ios_metal,) if IOSOUT else ()))
++CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(_read_text(m.__file__)) for m in (dmsh_chain, dmsh_geometry, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, abi) + ((ios_metal,) if IOSOUT else ()))
+                          + b'\0' + inspect.getsource(dmsh_fetch.screen_varyings).encode()
+                          + b'\0abi\0' + repr(sorted(abi.VALUES.items())).encode()).hexdigest()
+ TOOL_FP = tool_fingerprint().encode()
+@@ -679,7 +707,7 @@ def geometry_finish(key, w, j, c1):
+     """Build all five input-topology variants; the draw selects one at replay.
+     Resources retain logical NVN stage 2 even though Metal executes a kernel.
+     """
+-    code = open(j['code'], 'rb').read()
++    code = _read_bytes(j['code'])
+     dmsh_geometry.output_layout(code, 0)   # validate before running the translator
+     jobs = [{**j, 'key': key + '_g' + str(t), 'geometry_topology': t} for t in range(5)]
+     jp = os.path.join(w, key + '_geometry.json'); atomic_json(jp, jobs)
+@@ -696,7 +724,7 @@ def geometry_finish(key, w, j, c1):
+         except ValueError as e: return 'geometry MSL failed', str(e)[:160], None
+         plain = dmsh_geometry.topology_pointer(dmsh_reflect.pool_arrays(selected))
+         src = dmsh_geometry.capture_input(plain)
+-        res = json.load(open(os.path.join(w, k + '.res.json')))
++        res = _read_json(os.path.join(w, k + '.res.json'))
+         refl = {'key': key + '_bg' + str(t), 'route': 'B', 'chain': CHAIN, 'dm_ctl': key,
+                 'source': f'{loc[key][0]}#{loc[key][1]}', 'pc_paired': pc_of[key], 'stage': 'gs',
+                 'entry': 'main0', 'msl_entry_kind': 'kernel', 'threadgroup_size': [32, 1, 1],
+@@ -704,7 +732,7 @@ def geometry_finish(key, w, j, c1):
+                 'c1': c1.hex(), 'notes': res['notes'], 'drv_reads': dmsh_reflect.drv_reads(src), 'drv_unfillable': [],
+                 'bindings': dmsh_reflect.reflect(key, 'gs', src, res), 'vertex_inputs': [], 'raster': {}}
+         def save(suffix, text, meta):
+-            path = os.path.join(out, key + suffix + '.metal'); open(path, 'w').write(text)
++            path = os.path.join(out, key + suffix + '.metal'); _write_text(path, text)
+             if 'mac' in TARGETS: MTL.compile('mac', path, os.path.join(out, key + suffix + '.metallib'))
+             atomic_json(os.path.join(out, key + suffix + '.json'), MTL.with_compiler('mac', meta))
+             if IOSOUT:
+@@ -753,20 +781,21 @@ def finish(key, w, j, c1):
+     if j['stage'] in ('vs', 'ds'): spv_single_lane(os.path.join(w, key + '.spv'))   # one-lane subgroups (see spv_single_lane); a domain shader is a vertex function in Metal too
+     r = subprocess.run([SPIRV_CROSS, *dmsh_atomic.cross_args(XC, os.path.join(w, key + '.spv')), os.path.join(w, key + '.spv'), '--output', msl], capture_output=True, text=True)
+     if r.returncode: return 'MSL failed', r.stderr.strip()[:160], None
+-    src = open(msl).read()
++    src = _read_text(msl)
+     if j['stage'] == 'vs':   # second pass: re-translate with inputs that are only used as integers reported as uint (see int_inputs)
+         extra = {l: t for l, t in dmsh_entry.int_inputs(src).items() if l not in j['attr']}
+         if extra:
+-            j['attr'].update(extra); jp = os.path.join(w, f'job1_{key}.json'); json.dump([j], open(jp, 'w'))
++            j['attr'].update(extra); jp = os.path.join(w, f'job1_{key}.json'); _write_json(jp, [j])
+             rx = subprocess.run([XLATE, jp, w], capture_output=True, text=True)
+             if rx.returncode or not os.path.exists(os.path.join(w, key + '.spv')): return 'translation failed', ('integer-input retranslation: ' + rx.stderr.strip())[:160], None
+             spv_single_lane(os.path.join(w, key + '.spv'))
+             r = subprocess.run([SPIRV_CROSS, *dmsh_atomic.cross_args(XC, os.path.join(w, key + '.spv')), os.path.join(w, key + '.spv'), '--output', msl], capture_output=True, text=True)
+             if r.returncode: return 'MSL failed', r.stderr.strip()[:160], None
+-            src = open(msl).read()
++            src = _read_text(msl)
+     try: src = dmsh_atomic.check_msl(src)
+     except ValueError as e: return 'image atomic MSL failed', str(e), None
+     src = dmsh_rewrite.precise(src)   # min / max / clamp with Maxwell's NaN results (see precise)
++    src = dmsh_rewrite.short_circuit_uninitialized(src)   # safe short-circuit ordering for MSL booleans
+     src = dmsh_rewrite.membar_fence(src)   # MEMBAR as a fence, not an execution barrier (see membar_fence)
+     try: src = dmsh_fetch.select_guards(src)   # bounded uniform reads as a load and a select, as the translator means them, not a branch for each (see dmsh_fetch.select_guards)
+     except ValueError as e: return 'uniform bounds rewrite failed', str(e)[:160], None
+@@ -785,27 +814,27 @@ def finish(key, w, j, c1):
+     if j['stage'] == 'ps': src = dmsh_rewrite.frag_z_snap(src)[0]   # gl_FragCoord.z against a depth of its own surface (see frag_z_snap)
+     blend0 = 0
+     if j['stage'] == 'ps': src, blend0 = dmsh_rewrite.blend_zero(src)   # a zero blend weight makes 0 of a NaN colour, as NVIDIA's blender does; before the entry points that share main0's body (see blend_zero)
+-    open(msl, 'w').write(src)
++    _write_text(msl, src)
+     first, spill = [], 0
+     mesh = j.get('mesh_stage')
+     if mesh:   # the kernel as the Metal object or mesh function (dmsh_meshstage.py)
+         if mesh.get('refused'): return 'mesh stage failed', mesh['refused'], None
+         # outputs its paired pixel shaders read but its SPHs do not enable get (0,0,0,1), as vs_pad gives a vertex shader's (Ocarina of Time's foliage meshes); each output as wide as they read
+-        try: src = dmsh_meshstage.to_stage(src, mesh, partner_reads(key)); open(msl, 'w').write(src)
++        try: src = dmsh_meshstage.to_stage(src, mesh, partner_reads(key)); _write_text(msl, src)
+         except ValueError as e: return 'mesh stage failed', str(e)[:160], None
+     elif j['stage'] == 'cs':
+-        src, first = dmsh_rewrite.first_store(src, j.get('local')); open(msl, 'w').write(src)   # the first invocation's store, for the host (see first_store)
++        src, first = dmsh_rewrite.first_store(src, j.get('local')); _write_text(msl, src)   # the first invocation's store, for the host (see first_store)
+         try: src, spill = dmsh_rewrite.tg_spill(src)   # shared memory past Metal's 32 KB in a device buffer (see tg_spill)
+         except ValueError as e: return 'shared memory rewrite failed', str(e)[:160], None
+-        if spill: open(msl, 'w').write(src)
++        if spill: _write_text(msl, src)
+     pad = []
+     if j['stage'] == 'vs':   # outputs start as (0,0,0,1) (see vs_init); no point size beside a layer output (see vs_layer); the base instance from Metal (see vs_base_instance)
+-        src = dmsh_entry.vs_base_instance(dmsh_entry.vs_layer(dmsh_entry.vs_init(src))); open(msl, 'w').write(src)
++        src = dmsh_entry.vs_base_instance(dmsh_entry.vs_layer(dmsh_entry.vs_init(src))); _write_text(msl, src)
+     if j['stage'] == 'vs' and PAIRS.get(key):   # outputs the pixel shader reads but the vertex shader does not write get (0,0,0,1) (see vs_pad)
+         src, pad = vs_pad(key, src)
+-        if pad: open(msl, 'w').write(src)
++        if pad: _write_text(msl, src)
+     lay = None; discard = False
+-    res = json.load(open(os.path.join(w, key + '.res.json')))
++    res = _read_json(os.path.join(w, key + '.res.json'))
+     if j['stage'] == 'vs':   # the two depth-convention entry points (see vs_depth); the analysis below uses the source with only main0
+         capture = dmsh_geometry.capture(src)
+         src, full = dmsh_entry.vs_depth(src)
+@@ -815,24 +844,24 @@ def finish(key, w, j, c1):
+         if j.get('tf'): full += vs_tf(src, j['tf'])   # transform feedback capture (see vs_tf)
+         plain = full
+         full, lay = dmsh_entry.vs_layer_entry(full)   # layer entry points for a slice-writing geometry shader (see vs_layer_entry)
+-        open(msl, 'w').write(full)
++        _write_text(msl, full)
+     fu, fmask = dmsh_entry.fs_uint(src) if j['stage'] == 'ps' else (None, 0)   # the integer-output entry points (see fs_uint); the analysis below uses the source with only main0
+     fd = dmsh_entry.fs_dual(src) if j['stage'] == 'ps' and key in DUAL_WANT else None   # the dual-source entry point (see fs_dual), from the source with only main0
+     shared = dmsh_side.shared_body(src) if fu or fd else None   # they call main0's body; fs_uint and fs_dual give none for a main0 whose shape it does not know
+-    if shared: plain = src; open(msl, 'w').write(shared + (fu or '') + (fd or ''))
++    if shared: plain = src; _write_text(msl, shared + (fu or '') + (fd or ''))
+     else: fu = fd = None
+     try: binds = dmsh_reflect.reflect(key, mesh['kind'] if mesh else j['stage'], src, res)   # before the compile: a pixel shader's readable-tile version needs its texture slots (ps_libraries)
+     except ValueError as e: return 'reflection failed', str(e)[:160], None
+     side, lost = {}, []
+     def compile_targets():   # the selected targets from the same MSL (MSL identical to one compiled before takes that library, dmsh_mtlcache.py)
+-        if j['stage'] == 'ps': side.clear(); side.update(ps_libraries(key, msl, open(msl).read(), binds)); return
++        if j['stage'] == 'ps': side.clear(); side.update(ps_libraries(key, msl, _read_text(msl), binds)); return
+         if 'mac' in TARGETS: MTL.compile('mac', msl, lib)
+         if 'ios' in TARGETS and IOSOUT: MTL.compile('ios', msl, os.path.join(IOSOUT, key + '_b.metallib'))
+     try: compile_targets()
+     except subprocess.CalledProcessError as e:
+         if not lay and not fu and not fd: return 'metal failed', str(e)[:160], None
+         lost = [name for name, extra in (('layer', lay), ('integer output', fu), ('dual source', fd)) if extra]   # kept in the reflection, as a cache hit compiles nothing: every build reports it (shader_regressions.report_losses)
+-        open(msl, 'w').write(plain); lay = fu = fd = None   # the layer, integer-output and dual-source entry points are extras: a library that does not build with them is built without
++        _write_text(msl, plain); lay = fu = fd = None   # the layer, integer-output and dual-source entry points are extras: a library that does not build with them is built without
+         try: compile_targets()
+         except subprocess.CalledProcessError as e: return 'metal failed', str(e)[:160], None
+     clone(msl, os.path.join(out, key + '_b.metal'))
+@@ -851,8 +880,8 @@ def finish(key, w, j, c1):
+             'threadgroup_size': j.get('local'), 'c1': c1.hex(), 'notes': res['notes'] + (['not in the answer table, queries use defaults'] if j.get('no_facts') else []), 'drv_reads': dr, 'drv_unfillable': dmsh_reflect.unfillable(dr, mesh['kind'] if mesh else j['stage']),
+             'bindings': binds,
+             'vertex_inputs': [{'location': int(m.group(3)), 'msl_type': m.group(1)} for m in dmsh_reflect.attributes(src)],
+-            'raster': {**dmsh_reflect.raster_facts(j['stage'], src), **({'omap': ps_omap(open(j['code'], 'rb').read())} if j['stage'] == 'ps' else {})}, 'vs_pad': pad}
+-    if j['stage'] == 'vs': full = open(msl).read(); vin_finish(key, full, refl); pull_finish(key, full, refl)   # the shadow-input and pulling libraries (dmsh_vin.py, dmsh_pull.py), from the source with every entry point
++            'raster': {**dmsh_reflect.raster_facts(j['stage'], src), **({'omap': ps_omap(_read_bytes(j['code']))} if j['stage'] == 'ps' else {})}, 'vs_pad': pad}
++    if j['stage'] == 'vs': full = _read_text(msl); vin_finish(key, full, refl); pull_finish(key, full, refl)   # the shadow-input and pulling libraries (dmsh_vin.py, dmsh_pull.py), from the source with every entry point
+     refl.update(side)   # the alpha test and logic operation entry points and the readable-tile version (ps_libraries)
+     write_refl(key, refl)
+     return 'ok', '', refl
+@@ -964,7 +993,7 @@ def translate(batch):
+     miss = [k for k in batch if k not in cache_hits]
+     for k in miss: jobs[k], c1s[k] = job_for(k, loc[k][0], rec_of(k)[1], wb)
+     def xl(ch):
+-        jp = os.path.join(wb, f'job_{abs(hash(ch[0]))}.json'); json.dump([jobs[k] for k in ch], open(jp, 'w'))
++        jp = os.path.join(wb, f'job_{abs(hash(ch[0]))}.json'); _write_json(jp, [jobs[k] for k in ch])
+         return subprocess.run([XLATE, jp, wb], capture_output=True, text=True)
+     with cf.ThreadPoolExecutor(NJ) as ex:
+         for r in ex.map(xl, [c for c in (miss[i::NJ] for i in range(NJ)) if c]): xlate_errors(r)
+@@ -974,7 +1003,7 @@ def restored(key, wb):
+     if restore_cache(key, digests[key]): return True
+     PRE_STATS['hit'] -= 1; PRE_STATS['miss'] += 1; PRE_STATS['pruned meanwhile'] += 1
+     jobs[key], c1s[key] = job_for(key, loc[key][0], rec_of(key)[1], wb)
+-    jp = os.path.join(wb, f'job1_{key}.json'); json.dump([jobs[key]], open(jp, 'w'))
++    jp = os.path.join(wb, f'job1_{key}.json'); _write_json(jp, [jobs[key]])
+     xlate_errors(subprocess.run([XLATE, jp, wb], capture_output=True, text=True))
+     return False
+ DONE = collections.Counter()
+@@ -995,10 +1024,22 @@ def fin(key, wb):
+         with os.scandir(wb) as it:   # its working files (<key>.bin / .spv / .res.json / .metal, the geometry variants' <key>_g<n>.*, job1_<key>.json)
+             for e in it:
+                 if e.name.startswith((key, 'job1_' + key)) and e.is_file(): os.unlink(e.path)
+-        finished()
+-def finished(*_):   # one more shader finished, for the progress
+-    with _prog['lock']: DONE['n'] += 1; n = DONE['n']
+-    progress('compiling', n, len(keys), cached=len(cache_hits), misses=NMISS)
++        if not px: finished(key)
++def finished(item=None, *_):   # one shader completed
++    key = item if isinstance(item, str) else None
++    if key is None and hasattr(item, 'result'):
++        try:
++            result = item.result()
++            key = result[0] if isinstance(result, tuple) and result else None
++        except Exception:
++            key = None
++    with _prog['lock']:
++        DONE['n'] += 1
++        n = DONE['n']
++        total = len(keys)
++        pct = 100.0 * n / total if total else 100.0
++        print(f'[{n}/{total}] {pct:5.1f}% | Finished: {key or "unknown"}', flush=True)
++    progress('compiling', n, total, cached=len(cache_hits), misses=NMISS)
+ # The shaders are finished in worker processes (PROCS of them): fin's own Python, the rules that rewrite the MSL above all, holds the GIL, and with threads one core ran it for all of them
+ # while the Metal compiles they waited on ran at about a third of the machine (Ocarina of Time, 16 cores: 104% CPU for this process, 4-5 cores busy in all). A worker is a fork of this
+ # process, made before any thread starts, so it has every table and fingerprint read above; spawn would run this script again, its start removing the outputs. Each opens its own
+@@ -1021,7 +1062,7 @@ def fin_worker(key, wb, job, err):
+ def submit(batch, wb):   # a translated batch's shaders to finish → their futures
+     if not px: return [ex.submit(fin, k, wb) for k in batch]
+     fs = [px.submit(fin_worker, k, wb, (jobs.pop(k), c1s.pop(k)) if k in jobs else None, xerr.get(k)) for k in batch]
+-    for f in fs: f.add_done_callback(finished)
++    for key, f in zip(batch, fs): f.add_done_callback(lambda future, key=key: finished(key))
+     return fs
+ def results(fs):   # → what fin returned for them, in their order (a worker's counts added to this process's)
+     out = []
+@@ -1070,7 +1111,7 @@ def mesh_finish(pair):
+     if vs is None or gs is None or gj is None: MESH_STATS['missing a library'] += 1; return
+     try: msl = dmsh_mesh.compose(vs.decode(), gs.decode(), json.loads(gj)['geometry']['capture_reads'])
+     except ValueError as e: MESH_STATS['not composed'] += 1; print(f'[RED] mesh {vk} {gk}: {e}', flush=True); return
+-    path = os.path.join(w, f'{vk}_{gk}_m3.metal'); open(path, 'w').write(msl)
++    path = os.path.join(w, f'{vk}_{gk}_m3.metal'); _write_text(path, msl)
+     try:
+         if 'mac' in TARGETS: MTL.compile('mac', path, libs[0])
+         if IOSOUT: MTL.compile('ios', path, libs[1])
+@@ -1116,7 +1157,7 @@ for e, n in nt.most_common(8): print(f'  queries without an answer {n:5d}  {e}')
+ tm = collections.Counter(nn[len('translator: '):] for x in ok for nn in x['notes'] if nn.startswith('translator: '))   # the translator's own messages (dmsh_xlate Log): bindless reads resolved or removed, invalid encodings
+ for e, n in tm.most_common(12): print(f'  translator {n:6d} in {sum(e in [nn[len("translator: "):] for nn in x["notes"]] for x in ok):5d} shaders  {e}')
+ shader_regressions.report_losses(ok)
+-json.dump([{'key': r[0], 'st': r[1], 'err': r[2]} for r in res], open(os.path.join(out, '_b_build.json'), 'w'), ensure_ascii=False)
++_write_json(os.path.join(out, '_b_build.json'), [{'key': r[0], 'st': r[1], 'err': r[2]} for r in res], ensure_ascii=False)
+ if not want:   # a full build: the stamp, then the c1 guard and uniform read extent tables from these Mac outputs, into the profile folder (the host takes them only beside this stamp)
+     # The per-shader cache entries this build used (cas/shader/<digest>), which the NSP script keeps when it prunes the others (prune_shader_cache). Only beside the Mac outputs:
+     # every full build writes them, and the iOS folder goes whole into the IPA. Before the stamp, so a stamped folder always has its list
+diff --git a/dm/gfx/tools/dmsh_chain.py b/dm/gfx/tools/dmsh_chain.py
+index e5c4c56..0ba0aec 100644
+--- a/dm/gfx/tools/dmsh_chain.py
++++ b/dm/gfx/tools/dmsh_chain.py
+@@ -28,7 +28,9 @@ FILES += ['../mac/min_os.mk']   # MAC_MIN below
+ # sets the Metal language version: with none the compiler takes the build Mac's system, so one source compiled on macOS 27 and failed on macOS 26 (a reference parameter with no address
+ # space, which the newer language accepts: GitHub issue #2272), and a library made on the newer system names a language version the older one does not load. The NVN chain
+ # (dmsh_build.py MAC_METAL), vk_shaders.py and gl_shaders.py pass this flag on every Mac compile; the iPhone's is ios_metal.py's
+-MAC_MIN = open(os.path.join(GFX, '../mac/min_os.mk')).read().split('MACOS_MIN := ')[1].split()[0]
++with open(os.path.join(GFX, '../mac/min_os.mk')) as f:
++    mac_min_makefile = f.read()
++MAC_MIN = mac_min_makefile.split('MACOS_MIN := ')[1].split()[0]
+ MAC_MIN_FLAG = f'-mmacosx-version-min={MAC_MIN}'
+ INPUT_TABLES = ['shader_facts.tsv', 'shader_map.tsv', 'shader_map.tsv.conflicts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv', 'bf_want.tsv', 'geo_mesh.tsv', 'dual_want.tsv']   # in the game profile folder
+ LOCK = os.path.join(HERE, 'dmsh_chain.lock'); HEADER = os.path.join(GFX, 'nvn/dmsh_chain.h')
+@@ -44,7 +46,9 @@ def options():
+ def version():
+     h = hashlib.sha256()
+     for f in FILES:
+-        h.update(f.encode() + b'\0' + open(os.path.join(GFX, f), 'rb').read() + b'\0')
++        with open(os.path.join(GFX, f), 'rb') as source:
++            contents = source.read()
++        h.update(f.encode() + b'\0' + contents + b'\0')
+     h.update(options().encode())
+     return h.hexdigest()[:12]
+ 
+@@ -77,8 +81,11 @@ def inputs(g):
+     return h.hexdigest()[:12]
+ 
+ def read_stamp(lib):   # {'game': title ID, 'inputs': digest} of a library directory; {} when it has none
+-    try: return dict(l.rstrip('\n').split('\t', 1) for l in open(os.path.join(lib, STAMP)) if '\t' in l and not l.startswith('#'))
+-    except OSError: return {}
++    try:
++        with open(os.path.join(lib, STAMP)) as f:
++            return dict(l.rstrip('\n').split('\t', 1) for l in f if '\t' in l and not l.startswith('#'))
++    except OSError:
++        return {}
+ 
+ def write_stamp(lib, game_id, digest):
+     tmp = os.path.join(lib, STAMP + '.tmp')
+@@ -89,7 +96,11 @@ def table_head(lib):   # the header c1_full.tsv / cb_extent.tsv start with: the
+     return f'# chain {os.path.basename(os.path.normpath(lib))} inputs {read_stamp(lib).get("inputs", "none")}'
+ 
+ def xlate_source_sha():   # same convention as dmsh_xlate --source-sha: the embedded Program.cs and csproj concatenated in that order
+-    return hashlib.sha256(b''.join(open(os.path.join(HERE, 'dmsh_xlate', f), 'rb').read() for f in ('Program.cs', 'dmsh_xlate.csproj'))).hexdigest()[:16]
++    h = hashlib.sha256()
++    for f in ('Program.cs', 'dmsh_xlate.csproj'):
++        with open(os.path.join(HERE, 'dmsh_xlate', f), 'rb') as source:
++            h.update(source.read())
++    return h.hexdigest()[:16]
+ 
+ def header_text(v):
+     return (f'// Generated file (dm/gfx/tools/dmsh_chain.py --header): the B shader library translation chain version this source tree expects (default options), one for every game;\n'
+@@ -99,8 +110,10 @@ def header_text(v):
+ if __name__ == '__main__':
+     a = sys.argv[1:]
+     if a == ['--header']:
+-        open(HEADER, 'w').write(header_text(version()))
+-        print(version())
++        v = version()
++        with open(HEADER, 'w') as f:
++            f.write(header_text(v))
++        print(v)
+     elif a == ['--inputs']: print(inputs(load_game()))
+     elif not a: print(version())
+     else: sys.exit(__doc__ if __doc__ else 'usage: see the file header')
+diff --git a/dm/gfx/tools/dmsh_facts.py b/dm/gfx/tools/dmsh_facts.py
+index d97a723..41113cb 100644
+--- a/dm/gfx/tools/dmsh_facts.py
++++ b/dm/gfx/tools/dmsh_facts.py
+@@ -12,7 +12,8 @@ TABLE = str(_game.load().table('shader_facts.tsv'))
+ def load():
+     """key → fact dict; returns an empty dict if the table does not exist"""
+     if not os.path.exists(TABLE): return {}
+-    return {k: json.loads(v) for k, v in (l.rstrip('\n').split('\t', 1) for l in open(TABLE) if l.strip() and not l.startswith('#'))}
++    with open(TABLE) as f:
++        return {k: json.loads(v) for k, v in (l.rstrip('\n').split('\t', 1) for l in f if l.strip() and not l.startswith('#'))}
+ 
+ def row(key, facts): return key + '\t' + json.dumps(facts, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + '\n'
+ 
+diff --git a/dm/gfx/tools/dmsh_mtlcache.py b/dm/gfx/tools/dmsh_mtlcache.py
+index 22504ce..291c5ef 100644
+--- a/dm/gfx/tools/dmsh_mtlcache.py
++++ b/dm/gfx/tools/dmsh_mtlcache.py
+@@ -15,7 +15,7 @@ STAMPS = 'metallib/filled.json'   # the earlier builds' folders already read
+ 
+ FORMAT = b'dmsh_mtlcache 2'   # earlier prefill could misclassify an unsampled library from another compiler
+ OUTPUT = re.compile(r'[0-9a-f]{16}_b\.metal')   # a shader's MSL in dmsh_build.py's outputs: <key>_b.metal
+-_clonefile = getattr(ctypes.CDLL(None, use_errno=True), 'clonefile', None)   # APFS copy-on-write copy (no data written); elsewhere a plain copy
++_clonefile = None if os.name == 'nt' else getattr(ctypes.CDLL(None, use_errno=True), 'clonefile', None)   # APFS copy-on-write copy (no data written); elsewhere a plain copy
+ 
+ 
+ def clone(src, dst):
+@@ -25,10 +25,28 @@ def clone(src, dst):
+ 
+ 
+ def compiler_id(sdk):
++    if os.name == 'nt':
++        if sdk != 'iphoneos': return 'windows-no-macos-target'
++        import hashlib
++        metal = os.environ.get('DM_METAL_EXE', 'C:\\Program Files\\Metal Developer Tools\\metal\\32023\\bin\\metal.exe')
++        metallib = os.environ.get('DM_METALLIB_EXE', 'C:\\Program Files\\Metal Developer Tools\\metal\\32023\\bin\\metallib.exe')
++        sdkroot = os.environ.get('DM_IOS_SDK', os.path.join(os.environ.get('LOCALAPPDATA', ''), 'NS Port Builder', 'sdks', 'iPhoneOS26.0.sdk'))
++        def version(path):
++            try:
++                r = subprocess.run([path, '--version'], capture_output=True, text=True)
++                return (r.stdout or r.stderr).strip()
++            except OSError as e:
++                return f'missing: {e}'
++        digest = 'missing-sdk-settings'
++        for name in ('SDKSettings.plist', 'SDKSettings.json'):
++            p = os.path.join(sdkroot, name)
++            if os.path.isfile(p):
++                with open(p, 'rb') as f: digest = hashlib.sha256(f.read()).hexdigest()
++                break
++        return '\n'.join((version(metal), version(metallib), os.path.abspath(sdkroot), digest))
+     def run(*a): return subprocess.run(['xcrun', '-sdk', sdk, *a], capture_output=True, text=True).stdout
+     tools = ''.join(run(t, '--version') for t in ('metal', 'metallib'))
+-    return re.sub(r'(?m)^InstalledDir:.*\n?', '', tools) + run('--show-sdk-version') + run('--show-sdk-build-version')   # the install path changes with each toolchain mount
+-
++    return re.sub(r'(?m)^InstalledDir:.*\n?', '', tools) + run('--show-sdk-version') + run('--show-sdk-build-version')
+ 
+ class Cache:
+     def __init__(self, store, targets, work):
+@@ -55,7 +73,8 @@ class Cache:
+ 
+     def compile(self, target, msl, lib):
+         """msl → lib for target: a clone of the library that the same source compiled to before, or a compile (then kept). Raises CalledProcessError as the compile does"""
+-        p = self.path(target, open(msl, 'rb').read())
++        with open(msl, 'rb') as f: source = f.read()
++        p = self.path(target, source)
+         if self.store.to_file(p, lib): self.count((target, 'reused')); return
+         tmp = f'{lib}.tmp-{os.getpid()}-{threading.get_ident()}'
+         self._compile(target, msl, tmp)
+@@ -66,7 +85,8 @@ class Cache:
+         """msl → the libraries libs cut from its one compile, split(the library's bytes) → their bytes, in order: clones of what the same source gave before, or a compile (then the pieces
+         kept, not the whole library, so an output stays a clone as compile's are). The pieces are cached by their place (<digest>.metallib, <digest>_x.metallib, <digest>_x2.metallib):
+         one source always splits the same way. Raises CalledProcessError as the compile does, and what split raises"""
+-        p = self.path(target, open(msl, 'rb').read())
++        with open(msl, 'rb') as f: source = f.read()
++        p = self.path(target, source)
+         paths = [p] + [f'{p[:-len(".metallib")]}_x{i if i > 1 else ""}.metallib' for i in range(1, len(libs))]
+         if all(self.store.has(x) for x in paths):
+             for src, dst in zip(paths, libs): self.store.to_file(src, dst)
+@@ -88,7 +108,9 @@ class Cache:
+         """None if folder d was built with the current convention and compiler, else why not"""
+         rec, picks = self.targets[target][1], collections.defaultdict(list)
+         for stem in stems:
+-            try: j = json.loads(romfs.open(os.path.join(d, stem + '.json'), 'rb').read())
++            try:
++                with romfs.open(os.path.join(d, stem + '.json'), 'rb') as f:
++                    j = json.loads(f.read())
+             except (OSError, ValueError): return f'no readable {stem}.json'
+             if j.get('chain_metal') != rec: return f'built with "{j.get("chain_metal")}"'
+             if j.get('chain_compiler') != self.ident[target].hex(): return f'{stem} has a different or unrecorded Metal compiler'
+@@ -104,7 +126,10 @@ class Cache:
+             except subprocess.CalledProcessError: return f'{stem}.metal does not compile now'
+             finally:
+                 if inside: os.unlink(msl)
+-            same = open(tmp, 'rb').read() == romfs.open(os.path.join(d, stem + '.metallib'), 'rb').read(); os.unlink(tmp)
++            with open(tmp, 'rb') as f: compiled = f.read()
++            with romfs.open(os.path.join(d, stem + '.metallib'), 'rb') as f: original = f.read()
++            same = compiled == original
++            os.unlink(tmp)
+             if not same: return f'a fresh compile of {stem}.metal differs from its library'
+         return None
+ 
+@@ -131,11 +156,12 @@ class Cache:
+         for stem in stems:
+             ts = [t for t, (d, have) in todo.items() if stem in have]
+             if not ts: continue
+-            src = romfs.open(os.path.join(mac_dir, stem + '.metal'), 'rb').read()
++            with romfs.open(os.path.join(mac_dir, stem + '.metal'), 'rb') as f: src = f.read()
+             for t in ts:
+                 p = self.path(t, src)
+                 if self.store.has(p): continue
+-                self.store.put(p, romfs.open(os.path.join(todo[t][0], stem + '.metallib'), 'rb').read()); added[t] += 1
++                with romfs.open(os.path.join(todo[t][0], stem + '.metallib'), 'rb') as f: data = f.read()
++                self.store.put(p, data); added[t] += 1
+         for t, (d, have) in todo.items():
+             self.count((t, 'filled'), added[t]); notes.append(f'Metal cache: {added[t]} {t} libraries added from {d} ({len(have)} there)')
+         self.store.put(STAMPS, json.dumps(stamps, indent=1).encode())
+diff --git a/dm/gfx/tools/dmsh_pch.py b/dm/gfx/tools/dmsh_pch.py
+index c18c573..ccd976e 100644
+--- a/dm/gfx/tools/dmsh_pch.py
++++ b/dm/gfx/tools/dmsh_pch.py
+@@ -63,11 +63,28 @@ def _run(metal, msl, air, **kw):
+ 
+ def compile(metal, msl, air):
+     """metal (the command up to its source, with -c) on msl → air. A compile that fails with the header runs again without it, so what a failure reports and raises (CalledProcessError) is the plain compile's"""
++    def save_diagnostics(stderr, failed=False):
++        if not failed and b'warning:' not in (stderr or b''):
++            return
++        d = os.environ.get('DMSH_DIAG_DIR')
++        if d:
++            os.makedirs(d, exist_ok=True)
++            name = os.path.basename(msl)
++            shutil.copy2(msl, os.path.join(d, name))
++            with open(os.path.join(d, name + '.stderr'), 'wb') as f:
++                f.write(stderr or b'')
+     pch = header(metal)
+     if pch:
+         r = _run([*metal, '-include-pch', pch], msl, air, capture_output=True)
+         if not r.returncode:
+             sys.stderr.buffer.write(r.stderr); sys.stderr.flush()
++            save_diagnostics(r.stderr)
+             return
+-    try: _run(metal, msl, air, check=True)
++    try:
++        r = _run(metal, msl, air, capture_output=True)
++        if r.stderr:
++            sys.stderr.buffer.write(r.stderr)
++            sys.stderr.flush()
++        save_diagnostics(r.stderr, failed=bool(r.returncode))
++        r.check_returncode()
+     except subprocess.CalledProcessError: print(f'{msl}: does not compile (the messages above say <stdin>)', file=sys.stderr, flush=True); raise
+diff --git a/dm/gfx/tools/dmsh_pull.py b/dm/gfx/tools/dmsh_pull.py
+index 929bfd9..d2ac041 100644
+--- a/dm/gfx/tools/dmsh_pull.py
++++ b/dm/gfx/tools/dmsh_pull.py
+@@ -8,7 +8,8 @@
+ import os, re
+ 
+ SLOT = 16   # the layout block's buffer index: the vertex buffers' first slot (nvn_mtl.m VB_SLOT), which a pipeline with no vertex descriptor does not use
+-FETCH = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dmsh_pull.metal')).read()
++with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dmsh_pull.metal')) as f:
++    FETCH = f.read()
+ 
+ def _drop_entries(msl, keep):
+     """msl without its top-level vertex functions other than those named in keep (a function runs from a line 'vertex ...' to the next line '}')"""
+@@ -34,6 +35,14 @@ def variant(msl):
+     if any(l >= 16 for _, _, l in members): return None, 'an input at attribute 16 or above'
+     head = msl[:m.start()] + '\nstruct main0_in\n{\n' + '\n'.join(f'    {t} {n};' for t, n, _ in members) + '\n};'
+     body = _drop_entries(msl[m.end():], ('main0', 'main0_z'))
++    # The pulling variant drops main0_gs, so drop its unused support too.
++    gs_struct = re.search(r'(?m)^struct dm_geometry_capture\b', body)
++    gs_helper = re.search(r'(?m)^static inline void dm_cw\b', body)
++    if bool(gs_struct) != bool(gs_helper):
++        return None, 'incomplete geometry capture declarations'
++    if gs_struct:
++        body = re.sub(r'(?m)^struct dm_geometry_capture[^\n]*\n', '', body, count=1)
++        body = re.sub(r'(?m)^static inline void dm_cw[^\n]*\n', '', body, count=1)
+     entries = {}
+     for entry in ('main0', 'main0_z'):
+         hdr = re.search(r'\nvertex main0_out %s\(main0_in in \[\[stage_in\]\]((?:, [^\n]*)?)\)\n\{\n' % entry, body)
+diff --git a/dm/gfx/tools/dmsh_rewrite.py b/dm/gfx/tools/dmsh_rewrite.py
+index 6d19028..a02577f 100644
+--- a/dm/gfx/tools/dmsh_rewrite.py
++++ b/dm/gfx/tools/dmsh_rewrite.py
+@@ -6,6 +6,164 @@
+ # them. Part of the translation chain (dmsh_chain.FILES) and of every shader's cache key (dmsh_build.py CODE_FP).
+ import bisect, collections, itertools, re
+ import dmsh_abi as abi, dmsh_side
++def _strip_bool_parens(expr):
++    expr = expr.strip()
++    while expr.startswith('(') and expr.endswith(')'):
++        depth, whole = 0, True
++        for i, ch in enumerate(expr):
++            if ch == '(':
++                depth += 1
++            elif ch == ')':
++                depth -= 1
++                if depth == 0 and i != len(expr) - 1:
++                    whole = False
++                    break
++        if not whole or depth != 0:
++            break
++        expr = expr[1:-1].strip()
++    return expr
++
++
++def _split_bool_top(expr, op):
++    depth, start, parts, i = 0, 0, [], 0
++    while i < len(expr):
++        if expr[i] == '(':
++            depth += 1
++        elif expr[i] == ')':
++            depth -= 1
++        elif depth == 0 and expr.startswith(op, i):
++            parts.append(expr[start:i].strip())
++            i += len(op)
++            start = i
++            continue
++        i += 1
++    return parts + [expr[start:].strip()] if parts else None
++
++
++def _bool_atom(expr):
++    expr = _strip_bool_parens(expr)
++    while expr.startswith('!'):
++        expr = _strip_bool_parens(expr[1:])
++    return bool(re.fullmatch(r'_\d+', expr))
++
++
++
++def _bool_tree(expr):
++    """Parse a pure Boolean expression into a precedence-preserving tree."""
++    raw = expr.strip()
++    body = _strip_bool_parens(raw)
++
++    # OR has lower precedence than AND, so split it first.
++    for op in ("||", "&&"):
++        parts = _split_bool_top(body, op)
++        if not parts:
++            continue
++
++        children = []
++        for part in parts:
++            child = _bool_tree(part)
++            if child is None:
++                return None
++
++            # Flatten only identical operators. Mixed operators remain nested.
++            if child[0] == op:
++                children.extend(child[1])
++            else:
++                children.append(child)
++
++        return op, children
++
++    if _bool_atom(raw):
++        return "atom", raw
++
++    return None
++
++
++def _bool_tree_risky(node, uninitialized):
++    if node[0] == "atom":
++        return bool(set(re.findall(r'_\d+', node[1])) & uninitialized)
++
++    return any(
++        _bool_tree_risky(child, uninitialized)
++        for child in node[1]
++    )
++
++
++def _reorder_bool_tree(node, uninitialized):
++    if node[0] == "atom":
++        return node, False
++
++    op, children = node
++    rewritten = []
++    changed = False
++
++    for child in children:
++        updated, child_changed = _reorder_bool_tree(child, uninitialized)
++        rewritten.append(updated)
++        changed = changed or child_changed
++
++    safe = [
++        child for child in rewritten
++        if not _bool_tree_risky(child, uninitialized)
++    ]
++    risky = [
++        child for child in rewritten
++        if _bool_tree_risky(child, uninitialized)
++    ]
++
++    ordered = safe + risky
++    if ordered != rewritten:
++        changed = True
++
++    return (op, ordered), changed
++
++
++def _render_bool_tree(node, parent_op=None):
++    if node[0] == "atom":
++        return node[1]
++
++    op, children = node
++    result = (" " + op + " ").join(
++        _render_bool_tree(child, op)
++        for child in children
++    )
++
++    # Keep unlike operators explicitly grouped.
++    if parent_op is not None and parent_op != op:
++        return "(" + result + ")"
++
++    return result
++
++
++def short_circuit_uninitialized(msl):
++    """Reorder pure Boolean operands to short-circuit around uninitialized reads."""
++    uninitialized = set(re.findall(r'\bbool\s+(_\d+)\s*;', msl))
++    if not uninitialized:
++        return msl
++
++    pattern = re.compile(
++        r'^([ \t]*(?:else[ \t]+)?if[ \t]*\()(.*)(\)[ \t]*\{?[ \t]*)(\r?)$',
++        re.M
++    )
++
++    def rewrite(m):
++        tree = _bool_tree(m.group(2))
++        if tree is None:
++            return m.group(0)
++
++        updated, changed = _reorder_bool_tree(tree, uninitialized)
++        if not changed:
++            return m.group(0)
++
++        return (
++            m.group(1)
++            + _render_bool_tree(updated)
++            + m.group(3)
++            + m.group(4)
++        )
++
++    return pattern.sub(rewrite, msl)
++
+ 
+ # spirv-cross writes the translator's FMin / FMax / FClamp as fast::min / max / clamp, whose result for a NaN operand is the GPU's choice; Maxwell's FMNMX returns the other operand
+ # and its saturation gives 0, as Metal's precise:: functions (IEEE fmin / fmax) do on every GPU. The M4 Pro's fast ones happen to agree, an A20 Pro's do not: Super Mario Galaxy 2's
+@@ -457,9 +615,13 @@ def border_emu(msl):
+     members = [(m.group(1).strip(), m.group(2), int(m.group(3))) for m in re.finditer(r'^\s*(.+?)\s+(\w+)\s*\[\[id\((\d+)\)(?:\s*,\s*\w+\(\d+\))*\]\];', body.group(1), re.M)]
+     samplers = [n for ty, n, _ in members if ty == 'sampler']
+     ftex = {n for ty, n, _ in members if re.fullmatch(r'(texture|depth)\w*<float(,.*)?>', ty)}
++    texture_types = {n: ty for ty, n, _ in members if n in ftex}
+     call = re.compile(r'spvDescriptorSet0\.(\w+)\.sample\(spvDescriptorSet0\.(\w+), ')
+-    used = {m.group(2) for m in call.finditer(msl) if m.group(1) in ftex}
++    sample_uses = [(m.group(1), m.group(2)) for m in call.finditer(msl) if m.group(1) in ftex]
++    used = {sampler for _, sampler in sample_uses}
+     bit = {n: i for i, n in enumerate([n for n in samplers if n in used][:abi.BORDER_SAMPLERS])}
++    needs_scalar = any(texture_types.get(tex, '').startswith('depth') for tex, sampler in sample_uses if sampler in bit)
++    needs_vector = any(texture_types.get(tex, '').startswith('texture') for tex, sampler in sample_uses if sampler in bit)
+     if not bit: return msl
+     def width(ty):   # argument buffer entries a member takes
+         a = re.fullmatch(r'array<.*,\s*(\d+)>', ty); return int(a.group(1)) if a else 1
+@@ -474,7 +636,20 @@ def border_emu(msl):
+         args = msl[m.end():i - 1]
+         twin = f'spvDescriptorSet0.{m.group(2)}{abi.BORDER_TWIN}'
+         msl = msl[:m.start()] + f'dm_bs({msl[m.start():i]}, spvDescriptorSet0.{abi.BORDER_MEMBER}, {bit[m.group(2)]}u, spvDescriptorSet0.{m.group(1)}, {twin}, {args})' + msl[i:]
+-    return msl.replace('using namespace metal;\n', 'using namespace metal;\n' + BORDER_LIVE_FC + BORDER_HELPERS, 1)
++    helpers = BORDER_HELPERS
++    if not needs_vector:
++        helpers, count = re.subn(
++            r'(?m)^static inline __attribute__\(\(always_inline\)\) float4 dm_bmix\(float4 r, float4 w, float4 k\) \{[^\n]*\}\n',
++            '', helpers, count=1)
++        if count != 1:
++            raise ValueError('border_emu: vector dm_bmix helper not found')
++    if not needs_scalar:
++        helpers, count = re.subn(
++            r'(?m)^static inline __attribute__\(\(always_inline\)\) float dm_bmix\(float r, float w, float4 k\) \{[^\n]*\}\n',
++            '', helpers, count=1)
++        if count != 1:
++            raise ValueError('border_emu: scalar dm_bmix helper not found')
++    return msl.replace('using namespace metal;\n', 'using namespace metal;\n' + BORDER_LIVE_FC + helpers, 1)
+ 
+ # gl_FragCoord.z against a depth the shader read. NVIDIA stores a fragment's depth as the z its pixel shader reads, so a shader can test a fragment against a depth image of its own surface and
+ # find them equal. Apple's GPU stores a value below the [[position]].z its fragment shader reads at some pixels: by up to one ulp of z plus a fraction of the depth's step across a pixel
+@@ -581,3 +756,194 @@ def blend_zero(msl):
+     bits = abi.BLEND_ZERO_BITS
+     helper = BLEND_ZERO % ((1 << bits) - 1, ''.join(f'    dm_o.{nm} = dm_bz(dm_o.{nm}, m >> {bits * c}u);\n' for nm, c in cols))
+     return msl[:e['start']] + helper + '\n' + msl[e['start']:e['head'] - 1] + (', ' if e['params'] else '') + BLEND_ZERO_PARAM + ')' + body + msl[e['end']:], k
++
++
++# SPIRV-Cross can leave chains of unused scalar temporaries. Remove only
++# declarations with a narrowly recognized, side-effect-free initializer.
++_UNUSED_SCALAR_DECL = re.compile(
++    r'(?m)^(?P<indent>[ \t]+)(?P<type>int|uint)[ \t]+'
++    r'(?P<name>_\d+)[ \t]*=[ \t]*(?P<rhs>[^;\r\n]+);[ \t]*(?:\r?\n|$)'
++)
++_UNUSED_SCALAR_RHS = (
++    re.compile(r'uint\(int\(uint\(_\d+\)\s*>>\s*uint\(2\)\)\)'),
++    re.compile(r'_\d+\s*[+-]\s*\d+'),
++)
++
++
++_UNUSED_SCALAR_IDENT = re.compile(
++    r'(?<![A-Za-z0-9_])_\d+(?![A-Za-z0-9_])'
++)
++
++_UNUSED_SCALAR_CONTROL_CALLS = frozenset({
++    "if", "for", "while", "switch", "catch",
++    "sizeof", "alignof", "decltype", "static_assert",
++})
++
++
++def _unused_scalar_brace_pairs(msl):
++    """Return matched brace positions, ignoring comments and literals."""
++    pairs = {}
++    stack = []
++    i = 0
++    length = len(msl)
++
++    while i < length:
++        if msl.startswith("//", i):
++            newline = msl.find("\n", i + 2)
++            if newline < 0:
++                break
++            i = newline + 1
++            continue
++
++        if msl.startswith("/*", i):
++            end = msl.find("*/", i + 2)
++            if end < 0:
++                break
++            i = end + 2
++            continue
++
++        ch = msl[i]
++
++        if ch in ('"', "'"):
++            quote = ch
++            i += 1
++
++            while i < length:
++                if msl[i] == "\\":
++                    i += 2
++                elif msl[i] == quote:
++                    i += 1
++                    break
++                else:
++                    i += 1
++            continue
++
++        if ch == "{":
++            stack.append(i)
++        elif ch == "}" and stack:
++            pairs[stack.pop()] = i
++
++        i += 1
++
++    return pairs
++
++
++def _unused_scalar_function_ranges(msl):
++    """Identify function bodies without treating structs/control blocks as functions."""
++    pairs = _unused_scalar_brace_pairs(msl)
++    ranges = []
++
++    for open_pos, close_pos in sorted(pairs.items()):
++        previous = max(
++            msl.rfind(";", 0, open_pos),
++            msl.rfind("}", 0, open_pos),
++            msl.rfind("{", 0, open_pos),
++        )
++
++        header = msl[previous + 1:open_pos].strip()
++
++        # Permit trailing function attributes after the parameter list.
++        while header.endswith("]]"):
++            attribute_start = header.rfind("[[")
++            if attribute_start < 0:
++                break
++            header = header[:attribute_start].rstrip()
++
++        if not header.endswith(")"):
++            continue
++
++        # Find the opening parenthesis belonging to the function parameters.
++        depth = 0
++        call_open = None
++
++        for pos in range(len(header) - 1, -1, -1):
++            if header[pos] == ")":
++                depth += 1
++            elif header[pos] == "(":
++                depth -= 1
++                if depth == 0:
++                    call_open = pos
++                    break
++
++        if call_open is None:
++            continue
++
++        prefix = header[:call_open].rstrip()
++        name_match = re.search(r"([A-Za-z_]\w*)\s*$", prefix)
++
++        if not name_match:
++            continue
++
++        function_name = name_match.group(1)
++
++        if function_name in _UNUSED_SCALAR_CONTROL_CALLS:
++            continue
++
++        # A function needs a return type or a function qualifier before its name.
++        if not prefix[:name_match.start()].strip():
++            continue
++
++        ranges.append((open_pos + 1, close_pos))
++
++    return ranges
++
++
++def remove_unused_scalar_temporaries(msl):
++    """Remove unused int/uint temporaries with known pure initializers.
++
++    Usage is counted inside the enclosing function body. Identical generated
++    names in separate functions are therefore handled independently.
++    """
++    while True:
++        matches = list(_UNUSED_SCALAR_DECL.finditer(msl))
++
++        if not matches:
++            return msl
++
++        function_ranges = _unused_scalar_function_ranges(msl)
++        scope_counts = {}
++        remove = []
++
++        for match in matches:
++            name = match.group("name")
++            rhs = match.group("rhs").strip()
++
++            if not any(
++                pattern.fullmatch(rhs)
++                for pattern in _UNUSED_SCALAR_RHS
++            ):
++                continue
++
++            # Only function-local declarations are eligible.
++            containing = [
++                scope for scope in function_ranges
++                if scope[0] <= match.start() < scope[1]
++            ]
++
++            if not containing:
++                continue
++
++            # Use the innermost enclosing function, if functions are nested.
++            scope = min(
++                containing,
++                key=lambda item: item[1] - item[0]
++            )
++
++            if scope not in scope_counts:
++                body = msl[scope[0]:scope[1]]
++                counts = {}
++
++                for identifier in _UNUSED_SCALAR_IDENT.findall(body):
++                    counts[identifier] = counts.get(identifier, 0) + 1
++
++                scope_counts[scope] = counts
++
++            if scope_counts[scope].get(name, 0) == 1:
++                remove.append(match.span())
++
++        if not remove:
++            return msl
++
++        # Remove from the end so earlier source offsets remain valid.
++        for start, end in reversed(remove):
++            msl = msl[:start] + msl[end:]
+diff --git a/dm/gfx/tools/own_compilers.py b/dm/gfx/tools/own_compilers.py
+index 415bdd1..b961a50 100644
+--- a/dm/gfx/tools/own_compilers.py
++++ b/dm/gfx/tools/own_compilers.py
+@@ -19,7 +19,15 @@ strict = tool_lock.check_tools
+ 
+ def allowed(): return os.environ.get(ALLOW) == '1'
+ 
+-def metal_version(sdk):   # as tool_lock.tools_now records it: the first line of metal --version, 'missing' without one
++def metal_version(sdk):
++    if os.name == 'nt':
++        if sdk != 'iphoneos': return 'missing'
++        exe = os.environ.get('DM_METAL_EXE', 'C:\\Program Files\\Metal Developer Tools\\metal\\32023\\bin\\metal.exe')
++        try:
++            r = subprocess.run([exe, '--version'], capture_output=True, text=True)
++            return (r.stdout.splitlines() or ['missing'])[0]
++        except OSError:
++            return 'missing'
+     r = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '--version'], capture_output=True, text=True)
+     return (r.stdout.splitlines() or ['missing'])[0]
+ 
+@@ -49,6 +57,7 @@ def other_metal():
+         if now != 'missing' and now != want.get('metal_' + sdk): out.append(('metal_' + sdk, want.get('metal_' + sdk), now))
+     return out
+ 
++WINDOWS_IOS_METAL = 'Apple metal version 32023.850 (metalfe-custom-windows)'
+ METAL_V = re.compile(r'Apple metal version (\d+)\.(\d+) \(metalfe-\d+\.\d+\.(\d+)\)')   # the lock records 'Apple metal version 32023.921 (metalfe-32023.921.6)'
+ _noted: set = set()   # the newer-compiler note, once per build per compiler
+ 
+@@ -63,15 +72,26 @@ def newer_metal(metal):
+     stop, newer = [], []
+     for pair in metal:
+         tested, actual = metal_key(pair[1]), metal_key(pair[2])
+-        (newer if tested and actual and tested[0] == actual[0] and actual > tested else stop).append(pair)
++        windows_850 = (
++            os.name == 'nt'
++            and pair[0] == 'metal_iphoneos'
++            and pair[2].strip() == WINDOWS_IOS_METAL
++        )
++        (newer if windows_850 or (tested and actual and tested[0] == actual[0] and actual > tested) else stop).append(pair)
+     return stop, newer
+ 
+ def newer_note(newer):
+     fresh = [(k, w, a) for k, w, a in newer if (k, a) not in _noted]
+     if not fresh: return
+     _noted.update((k, a) for k, w, a in fresh)
+-    print('note: built with a newer Metal compiler than the shaders were tested with (untested, GitHub issue #242): ' +
+-          '; '.join(f'{k} {now} (tested: {want})' for k, want, now in fresh), flush=True)
++    compatible = [p for p in fresh if os.name == 'nt' and p[0] == 'metal_iphoneos' and p[2].strip() == WINDOWS_IOS_METAL]
++    regular = [p for p in fresh if p not in compatible]
++    if compatible:
++        print('note: accepted Windows iOS Metal compatibility compiler (UNPINNED): ' +
++              '; '.join(f'{k} {now} (lock: {want})' for k, want, now in compatible), flush=True)
++    if regular:
++        print('note: built with a newer Metal compiler than the shaders were tested with (untested, GitHub issue #242): ' +
++              '; '.join(f'{k} {now} (tested: {want})' for k, want, now in regular), flush=True)
+ 
+ def check_metal():   # --check-metal: the stop message, '' when the build may go on
+     stopping, newer = newer_metal(other_metal())
+@@ -82,12 +102,67 @@ def check_metal():   # --check-metal: the stop message, '' when the build may go
+ def ios_target():   # as dmsh_build.py picks its targets: a Mac-only build (the NSP script's --platform mac / mac-app) compiles nothing for iOS
+     return 'ios' in (os.environ.get('DMSH_TARGETS') or ('mac,ios' if os.environ.get('IOSOUT') else 'mac')).split(',')
+ 
++
++def windows_tool_errors():
++    """Validate Windows-native tools by embedded source and pinned upstream revision."""
++    errors = []
++
++    xlate = os.path.join(dmsh_chain.XLATE_DIR, 'dmsh_xlate')
++    if not os.path.isfile(xlate):
++        errors.append(f'Windows translator missing: {xlate}')
++    else:
++        with open(xlate, 'rb') as f:
++            if f.read(2) != b'MZ':
++                errors.append('Windows translator is not a PE executable')
++
++    expected_source = dmsh_chain.xlate_source_sha()
++    actual_source = tool_lock.xlate_embedded()
++    if actual_source != expected_source:
++        errors.append(
++            f'translator source mismatch: embedded {actual_source} / expected {expected_source}'
++        )
++
++    try:
++        build_script = os.path.join(HERE, 'spirv_cross_bin', 'build.sh')
++        with open(build_script, encoding='utf-8') as f:
++            match = re.search(r'(?m)^TAG=(\S+)', f.read())
++        if not match:
++            raise ValueError('pinned SPIRV-Cross TAG not found in build.sh')
++
++        tag = match.group(1)
++        cross = dmsh_chain.SPIRV_CROSS
++        if not os.path.isfile(cross):
++            errors.append(f'Windows SPIRV-Cross missing: {cross}')
++        else:
++            with open(cross, 'rb') as f:
++                if f.read(2) != b'MZ':
++                    errors.append('Windows SPIRV-Cross is not a PE executable')
++
++            r = subprocess.run(
++                [cross, '--revision'],
++                capture_output=True, text=True, errors='replace', timeout=30
++            )
++            revision = (r.stdout or '') + '\n' + (r.stderr or '')
++            expected_line = r'(?m)^Git commit: ' + re.escape(tag) + r'(?:\s|$)'
++            if r.returncode != 0 or not re.search(expected_line, revision):
++                errors.append(
++                    f'SPIRV-Cross revision does not match pinned tag {tag}: '
++                    f'{revision.strip()[:300]}'
++                )
++    except Exception as e:
++        errors.append(f'SPIRV-Cross validation failed: {e}')
++
++    return errors
++
+ def check_tools():
+     bad, own = [], []
+     for b in strict():
++        if os.name == 'nt' and b.startswith(('dmsh_xlate: lock ', 'spirv-cross: lock ')):
++            continue  # validated by windows_tool_errors below
+         m = OWN.fullmatch(b)
+         if m: own.append((m[1], m[2], m[3]))   # (lock key, tested, actual)
+         elif not (b.startswith('metal_iphoneos: ') and b.endswith(' / actual missing') and not ios_target()): bad.append(b)   # a Mac without the iOS platform
++    if os.name == 'nt': bad.extend(windows_tool_errors())
+     if bad: return bad
+     stopping, newer = newer_metal(own)
+     newer_note(newer)
+@@ -96,7 +171,52 @@ def check_tools():
+                        '; '.join(f'{k} {now} (tested: {want})' for k, want, now in stopping) + (f' ({ALLOW}=1)' if stopping else ''), flush=True)
+     return []
+ 
++
++
++def _install_windows_pread():
++    """Thread-safe positional reads using binary-mode Windows file descriptors."""
++    if os.name != 'nt' or hasattr(os, 'pread'):
++        return
++
++    import threading
++    locks = {}
++    guard = threading.Lock()
++
++    def windows_pread(fd, size, offset):
++        if size < 0:
++            raise ValueError("negative read size")
++        if offset < 0:
++            raise OSError("negative file offset")
++        if size == 0:
++            return b''
++
++        with guard:
++            lock = locks.setdefault(fd, threading.Lock())
++
++        with lock:
++            # os.open defaults to text mode on Windows. Switch to binary
++            # before seeking or reading package bytes.
++            import msvcrt
++            msvcrt.setmode(fd, os.O_BINARY)
++            previous = os.lseek(fd, 0, os.SEEK_CUR)
++            try:
++                os.lseek(fd, offset, os.SEEK_SET)
++                chunks = []
++                remaining = size
++                while remaining:
++                    chunk = os.read(fd, remaining)
++                    if not chunk:
++                        break
++                    chunks.append(chunk)
++                    remaining -= len(chunk)
++                return b''.join(chunks)
++            finally:
++                os.lseek(fd, previous, os.SEEK_SET)
++
++    os.pread = windows_pread
++
+ if __name__ == '__main__':
++    _install_windows_pread()
+     if sys.argv[1:] == ['--check-metal']:
+         msg = check_metal()
+         if msg: print(msg)
+diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
+index 80ff435..7d44991 100644
+--- a/dm/gfx/tools/shader_split.py
++++ b/dm/gfx/tools/shader_split.py
+@@ -530,14 +530,44 @@ def idrk_data(d, a, b, flags, head=None):
+     return b''.join(out)
+ 
+ def idrk_shaders(path, label, out):
+-    """Koei Tecmo's KTGL keeps its shaders in G2S containers ('_S2G3000', type KTID 0x7bcd279f in Age of Calamity: 23,108 entries in three RDB files, 2.3 GB inflated), each a material's variations
+-    as GLSLC compiler outputs (glslc_shaders). One '_DOK0000' container (type KTID 0x20a6a0bb, the engine's system resources; once in system.rdb.bin and once in the update's .bin1) holds 151 bare
+-    GLSLC outputs without a G2S wrapper, among them 21 shaders the first battle draws. No other entry type holds any. The RDB files are up to 3.8 GB, so they are mapped rather than read,
+-    and only entries whose data starts with one of those two magics are inflated"""
++    """Scan IDRK containers and deduplicate GLSLC records as they are extracted."""
+     from romfs import mmap
++
++    seen = {}
++    records = 0
++    duplicates = 0
++
+     with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+         for a, b, flags in idrk_entries(d):
+-            if idrk_data(d, a, b, flags, 4) in (b'_S2G', b'_DOK'): out.extend(glslc_shaders(idrk_data(d, a, b, flags), f'{label}#IDRK@{a:#x}', need=False))
++            if idrk_data(d, a, b, flags, 4) not in (b'_S2G', b'_DOK'):
++                continue
++
++            raw = idrk_data(d, a, b, flags)
++            shaders = glslc_shaders(raw, f'{label}#IDRK@{a:#x}', need=False)
++            records += len(shaders)
++
++            for shader in shaders:
++                where, st, ctl, code = shader
++                key = skey(ctl, code)
++
++                previous = seen.get(key)
++                if previous is not None:
++                    if not same_shader(previous, (ctl, code)):
++                        red(f'key {key} is the same but the control section or code area differs ({where})')
++                    duplicates += 1
++                    continue
++
++                seen[key] = (ctl, code)
++                out.append(shader)
++
++            del shaders, raw
++
++    if duplicates:
++        print(
++            f'{label}: GLSLC records {records:,}, '
++            f'unique {len(seen):,}, duplicates skipped {duplicates:,}',
++            flush=True
++        )
+ 
+ G2S, SPKG = b'_S2G3000', b'SPKG'
+ def kt_gz(d):
+@@ -1427,11 +1457,25 @@ def nlg_shaders(path, label, out):
+     stream), u16 top-level entry count, u16, u32 new length of each of 16 sections, 16 u32 end and 16 u32 start of the old data the packing overwrites before reading it} (main+0x1bb60).
+     Every variant whose files are in RomFS is read (the 13 even records; the odd ones point into '.nxpc', which is not shipped), and the shaders found pair by order (checked one by one)"""
+     import zlib
+-    d = open(path, 'rb').read(); stem = path[:-len('.dict')]
++    with open(path, 'rb') as f:
++        d = f.read()
++    stem = path[:-len('.dict')]
+     if d[4:6] == NLG4_DICT: return nlg4_shaders(d, stem, label, out)
+     comp, recs, chunks, names = nlg_dict(d, label)
+-    files = {i: open(stem + nm, 'rb').read() for i, nm in enumerate(names) if os.path.exists(stem + nm)}
+-    patch = open(stem + '.patch', 'rb').read() if os.path.exists(stem + '.patch') else None
++
++    files = {}
++    for i, nm in enumerate(names):
++        file_path = stem + nm
++        if os.path.exists(file_path):
++            with open(file_path, 'rb') as f:
++                files[i] = f.read()
++
++    patch_path = stem + '.patch'
++    if os.path.exists(patch_path):
++        with open(patch_path, 'rb') as f:
++            patch = f.read()
++    else:
++        patch = None
+     cache = {}
+     def chunk(ci):
+         if ci not in cache:
+@@ -3380,7 +3424,9 @@ def main():
+             if not x * y * z: red(f'compute shader {key}: control +{at[0]:#x} thread group is 0 ({where})')
+             facts[key] = {'local': [x, y, z], 'shared': (sh + 15) // 16 * 16}
+     for name, rr in recs.items():
+-        with open(os.path.join(pkg, name), 'wb') as f: f.write(b''.join(rr))
++        with open(os.path.join(pkg, name), 'wb') as f:
++            for record in rr:
++                f.write(record)
+     with open(mapout, 'w') as f:
+         kinds = ' / '.join(k for k, hit in (('BNSH / BAHS', any('#BNSH@' in r[4] or '#BAHS@' in r[4] for r in rows)), ('Unity Shader', any('#var' in r[4] and '#PMAP@' not in r[4] and '#BNSH@' not in r[4] and '#MSHD#' not in r[4] and '#SDF#' not in r[4] and '#GLSLC@' not in r[4] and '#SNVN@' not in r[4] for r in rows)),
+                                             ('Retro Studios SNVN', any('#SNVN@' in r[4] for r in rows)),
+diff --git a/dm/gfx/tools/tool_lock.py b/dm/gfx/tools/tool_lock.py
+index 25643f7..9236454 100644
+--- a/dm/gfx/tools/tool_lock.py
++++ b/dm/gfx/tools/tool_lock.py
+@@ -8,18 +8,29 @@ import os, sys, hashlib, subprocess, shutil
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ from dmsh_chain import LOCK, XLATE_DIR, SPIRV_CROSS, xlate_source_sha
+ 
+-def sha16(p): return hashlib.sha256(open(p, 'rb').read()).hexdigest()[:16]
++def sha16(p):
++    with open(p, 'rb') as f:
++        return hashlib.sha256(f.read()).hexdigest()[:16]
+ 
+ def tools_now():
+-    """Actual tool fingerprints: the translator (a native executable that holds the Ryujinx shader library), spirv-cross, metal compiler (macOS / iOS)"""
++    """Actual tool fingerprints; Windows uses the custom iPhoneOS Metal tools."""
+     xl = os.path.join(XLATE_DIR, 'dmsh_xlate')
+     t: dict = {'dmsh_xlate': sha16(xl) if os.path.isfile(xl) else 'missing'}
+     t['xlate_source'] = xlate_embedded()
+     sc = shutil.which(SPIRV_CROSS)
+     t['spirv-cross'] = sha16(sc) if sc else 'missing'
+-    for sdk in ('macosx', 'iphoneos'):
+-        t['metal_' + sdk] = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '--version'], capture_output=True, text=True).stdout.splitlines()[0:1] or ['missing']
+-        t['metal_' + sdk] = t['metal_' + sdk][0]
++    if os.name == 'nt':
++        # This build only targets iOS on Windows; there is no macOS Metal compiler.
++        exe = os.environ.get('DM_METAL_EXE', 'C:\\Program Files\\Metal Developer Tools\\metal\\32023\\bin\\metal.exe')
++        try:
++            r = subprocess.run([exe, '--version'], capture_output=True, text=True)
++            t['metal_iphoneos'] = (r.stdout.splitlines() or ['missing'])[0]
++        except OSError:
++            t['metal_iphoneos'] = 'missing'
++    else:
++        for sdk in ('macosx', 'iphoneos'):
++            lines = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '--version'], capture_output=True, text=True).stdout.splitlines()
++            t['metal_' + sdk] = lines[0] if lines else 'missing'
+     return t
+ 
+ NO_RUN = 'does not run'
+@@ -34,7 +45,8 @@ def xlate_embedded():
+ def no_run_message(embedded): return f'the translator {embedded}: {os.path.join(XLATE_DIR, "dmsh_xlate")} is the committed native executable (dm/tools/native_tools.sh builds it); check out the repository again if it is missing or damaged'
+ 
+ def check_tools():
+-    want = dict(l.rstrip('\n').split('\t', 1) for l in open(LOCK) if '\t' in l and not l.startswith('#'))
++    with open(LOCK) as f:
++        want = dict(l.rstrip('\n').split('\t', 1) for l in f if '\t' in l and not l.startswith('#'))
+     now = tools_now(); ran = not now['xlate_source'].startswith(NO_RUN)
+     bad = [f'{k}: lock {want.get(k)} / actual {v}' for k, v in now.items() if want.get(k) != v and (ran or k != 'xlate_source')]
+     if not ran: bad.append(no_run_message(now['xlate_source']))
+@@ -47,7 +59,8 @@ if __name__ == '__main__':
+         t = tools_now()
+         if t['xlate_source'].startswith(NO_RUN): sys.exit('[RED] ' + no_run_message(t['xlate_source']))
+         if t['xlate_source'] != xlate_source_sha(): sys.exit(f'[RED] the translator was not built from the in-repo source (embedded {t["xlate_source"]} / in repo {xlate_source_sha()}): rebuild it first (dm/tools/native_tools.sh dmsh_xlate)')
+-        open(LOCK, 'w').write('# Translation chain tool fingerprints (written by tool_lock.py --update-lock; regenerate after changing tools and commit it)\n' + ''.join(f'{k}\t{v}\n' for k, v in t.items()))
++        with open(LOCK, 'w') as f:
++            f.write('# Translation chain tool fingerprints (written by tool_lock.py --update-lock; regenerate after changing tools and commit it)\n' + ''.join(f'{k}\t{v}\n' for k, v in t.items()))
+         print('wrote', LOCK)
+     elif a == ['--check-tools']:
+         bad = check_tools()
+diff --git a/dm/ios/tools/ios_metal.py b/dm/ios/tools/ios_metal.py
+index 9b520d8..633f8e5 100644
+--- a/dm/ios/tools/ios_metal.py
++++ b/dm/ios/tools/ios_metal.py
+@@ -1,16 +1,58 @@
+-# The single compile standard for the iOS shader packaging chain: MSL from any source (PC chain / constant patches / in future, the Switch original translated via Ryujinx) → iphoneos metallib.
+-# Compile parameters are defined only once, here; the chain.metal record in the reflection json is generated from the same parameters, record == actual.
+-import os, subprocess, sys
+-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../gfx/tools')); import dmsh_pch   # the precompiled header, which changes no output (so RECORD does not name it)
+-# -fmetal-math-mode=relaxed: keep fast math's reassociation / contraction, but forbid assuming there are no NaN / Inf. The translated shaders reproduce Maxwell's NaN semantics with isnan selects (8337 / 12809 use them),
+-# and the default fast mode lets each GPU's backend compiler treat them as always false; on the A20 Pro the opening course's odd frames had 727k NaN pixels in the main image (a few dozen with the same AIR on the M4 Pro), which became the black band / black-edged glow
+-# -fpreserve-invariance: [[invariant]] position outputs only agree across shaders with this flag (as dmsh_build.py's MAC_METAL: a depth pre-pass followed by a less-or-equal G-buffer)
+-# -O1: -O2's switch folding leaves a control-flow graph Apple's GPU backend can only lower slowly into very large code (as dmsh_build.py's MAC_METAL)
+-METAL = ['xcrun', '-sdk', 'iphoneos', 'metal', '-c', '-O1', '-mios-version-min=18.0', '-fmetal-math-mode=relaxed', '-fpreserve-invariance', '-fwrapv']   # -fwrapv: see dmsh_build.py MAC_METAL
+-METALLIB = ['xcrun', '-sdk', 'iphoneos', 'metallib']
+-RECORD = ' '.join(METAL) + '; ' + ' '.join(METALLIB)                                # Written into json chain.metal
+-DEPTH = ['-fbracket-depth=1024']   # more nested brackets than the front end's 256 (as dmsh_build.py's METAL_DEPTH): no output changes with it, so RECORD does not name it
++# NX2APPLE_WINDOWS_METAL: opt-in Windows Metal Developer Tools path.
++# The Windows compiler is untested against the project's pinned Xcode 27.2 toolchain.
++import hashlib, os, subprocess, sys, tempfile
++sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../gfx/tools')); import dmsh_pch, dmsh_rewrite
++
++if os.name == 'nt':
++    METAL_EXE = os.environ.get('DM_METAL_EXE', 'C:\\Program Files\\Metal Developer Tools\\metal\\32023\\bin\\metal.exe')
++    METALLIB_EXE = os.environ.get('DM_METALLIB_EXE', 'C:\\Program Files\\Metal Developer Tools\\metal\\32023\\bin\\metallib.exe')
++    IOS_SDK = os.environ.get('DM_IOS_SDK', os.path.join(os.environ.get('LOCALAPPDATA', ''), 'NS Port Builder', 'sdks', 'iPhoneOS26.0.sdk'))
++    METAL = [METAL_EXE, '-c', '-O1', '-isysroot', IOS_SDK, '-mios-version-min=18.0', '-fmetal-math-mode=relaxed', '-fpreserve-invariance', '-fwrapv']
++    METALLIB = [METALLIB_EXE]
++else:
++    METAL = ['xcrun', '-sdk', 'iphoneos', 'metal', '-c', '-O1', '-mios-version-min=18.0', '-fmetal-math-mode=relaxed', '-fpreserve-invariance', '-fwrapv']
++    METALLIB = ['xcrun', '-sdk', 'iphoneos', 'metallib']
++
++def _file_sha256(path):
++    h = hashlib.sha256()
++    with open(path, 'rb') as f:
++        for block in iter(lambda: f.read(1024 * 1024), b''):
++            h.update(block)
++    return h.hexdigest()
++
++# Include both implementation files in the Metal cache identity.
++_METAL_WRAPPER_FP = _file_sha256(__file__)
++_REWRITE_FP = _file_sha256(dmsh_rewrite.__file__)
++RECORD = (
++    ' '.join(METAL) + '; ' + ' '.join(METALLIB)
++    + '; ios_metal_sha256=' + _METAL_WRAPPER_FP
++    + '; dmsh_rewrite_sha256=' + _REWRITE_FP
++)
++DEPTH = ['-fbracket-depth=1024']
+ 
+ def compile(msl, air, lib):
+-    dmsh_pch.compile(METAL + DEPTH, msl, air)
++    """Compile MSL after removing recognized unused scalar temporaries.
++
++    The original generated MSL is never modified. Diagnostics retain the
++    original MSL filename, while dmsh_pch captures the actual compiled input.
++    """
++    msl = os.fspath(msl)
++
++    with open(msl, 'rb') as f:
++        original_bytes = f.read()
++
++    source = original_bytes.decode('utf-8')
++    cleaned = dmsh_rewrite.remove_unused_scalar_temporaries(source)
++
++    if cleaned == source:
++        dmsh_pch.compile(METAL + DEPTH, msl, air)
++    else:
++        with tempfile.TemporaryDirectory(prefix='dmsh-ios-metal-') as td:
++            cleaned_msl = os.path.join(td, os.path.basename(msl))
++
++            with open(cleaned_msl, 'wb') as f:
++                f.write(cleaned.encode('utf-8'))
++
++            dmsh_pch.compile(METAL + DEPTH, cleaned_msl, air)
++
+     subprocess.run([*METALLIB, air, '-o', lib], check=True)
+diff --git a/dm/ios/tools/pack_ipa.py b/dm/ios/tools/pack_ipa.py
+index bf51585..ae38fba 100644
+--- a/dm/ios/tools/pack_ipa.py
++++ b/dm/ios/tools/pack_ipa.py
+@@ -84,6 +84,8 @@ def header(e, method, crc, csize, usize, z64=False):   # a local header: (its by
+ 
+ 
+ def clone(old, dst):   # clone the checked inode, even if its path was replaced; AT_FDCWD is -2 on Darwin
++    if sys.platform != 'darwin':
++        return False
+     try: return ctypes.CDLL(None, use_errno=True).fclonefileat(old.fileno(), -2, os.fsencode(dst), 0) == 0
+     except (AttributeError, OSError): return False
+ 
+@@ -318,7 +320,10 @@ def main():
+                 pend.append(('load', e, pool.submit(load, e.path, deflate))); inflight += e.st.st_size
+             while pend: inflight -= one()
+         z.close()
+-        st = os.stat(part)   # bind the index to this file before publishing; rename preserves its mtime
++        st = os.stat(part)
++        if old:
++            old.close()
++            old = None
+         os.replace(part, a.out)
+     except BaseException:
+         if z: z.f.close()
+diff --git a/dm/tools/romfs.py b/dm/tools/romfs.py
+index ae1dbfb..1fb61c2 100644
+--- a/dm/tools/romfs.py
++++ b/dm/tools/romfs.py
+@@ -92,7 +92,7 @@ def is_image(path):
+ 
+ 
+ def _resolve(path):
+-    p = _os.path.abspath(_os.fsdecode(path))
++    p = _os.path.abspath(_os.fsdecode(path)).replace(_os.sep, '/')
+     parts = p.split('/')
+     for i, part in enumerate(parts):
+         if not part.endswith('.img'): continue
+@@ -115,7 +115,7 @@ _fd_ranges = {}
+ 
+ class _File(io.RawIOBase):
+     def __init__(self, image, k):
+-        self.fd = _os.open(image.path, _os.O_RDONLY)
++        self.fd = _os.open(image.path, _os.O_RDONLY | getattr(_os, 'O_BINARY', 0))
+         self.start, self.length = image.entry(k)[:2]
+         self.pos = 0
+         _fd_ranges[self.fd] = (self.start, self.length)
+diff --git a/dm/tools/tests/test_shader_package_keys.py b/dm/tools/tests/test_shader_package_keys.py
+index bd00924..2f5a0ed 100644
+--- a/dm/tools/tests/test_shader_package_keys.py
++++ b/dm/tools/tests/test_shader_package_keys.py
+@@ -15,6 +15,9 @@ import unittest
+ 
+ REPO = Path(__file__).resolve().parents[3]
+ TOOLS = REPO / 'dm/gfx/tools'
++sys.path.insert(0, str(TOOLS))
++import own_compilers  # noqa: E402
++own_compilers._install_windows_pread()
+ sys.path.insert(0, str(REPO / 'dm/tools/fuzz'))
+ import fuzz_shader_split as fz  # noqa: E402
+ 
+diff --git a/dm/tools/tests/test_split_unreadable.py b/dm/tools/tests/test_split_unreadable.py
+index f6568d0..abce461 100644
+--- a/dm/tools/tests/test_split_unreadable.py
++++ b/dm/tools/tests/test_split_unreadable.py
+@@ -72,8 +72,9 @@ class ScanFile(unittest.TestCase):
+         r = subprocess.run([sys.executable, REPO / 'dm/gfx/tools/shader_split.py', rom, main, *out], capture_output=True, text=True,
+                            env=dict(os.environ, DM_GAME='01007BB017812000', J='2'))
+         self.assertEqual(r.returncode, 0, r.stderr)
+-        self.assertIn('\n[RED] 1 file(s) could not be read, their shaders are left out (first: /sub/a.dict: the index', '\n' + r.stdout)
+-        self.assertIn('shaders: 0 (', r.stdout)
++        normalized_stdout = r.stdout.replace('\\', '/')
++        self.assertIn('\n[RED] 1 file(s) could not be read, their shaders are left out (first: /sub/a.dict: the index', '\n' + normalized_stdout)
++        self.assertIn('shaders: 0 (', normalized_stdout)
+         for p in out: self.assertTrue(p.exists(), p)
+ 
+ 
+diff --git a/scripts/pack_dump.py b/scripts/pack_dump.py
+index 50225fa..7b5c693 100644
+--- a/scripts/pack_dump.py
++++ b/scripts/pack_dump.py
+@@ -34,7 +34,12 @@ def program_id(npdm):   # the ACI0 program ID of main.npdm
+ 
+ 
+ def clone(src, dst):   # an APFS clone on the same volume, else a copy
+-    if subprocess.run(['cp', '-c', src, dst], capture_output=True).returncode != 0: shutil.copy2(src, dst)
++    try:
++        result = subprocess.run(['cp', '-c', src, dst], capture_output=True)
++    except FileNotFoundError:
++        result = None
++    if result is None or result.returncode != 0:
++        shutil.copy2(src, dst)
+ 
+ 
+ def exefs(src, dst):
