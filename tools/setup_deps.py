@@ -55,27 +55,57 @@ def chain_of(engine):
     except (OSError, AttributeError): return None
 
 
+def _vs_cpp():   # Visual Studio (or its Build Tools) with the C++ compiler: NativeAOT and the SPIRV-Cross build link with it
+    vsw = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')) / 'Microsoft Visual Studio' / 'Installer' / 'vswhere.exe'
+    if not vsw.is_file(): return None
+    r = subprocess.run([str(vsw), '-products', '*', '-prerelease', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'],
+                       capture_output=True, text=True, creationflags=NOWIN)
+    return (r.stdout.strip().splitlines() or [None])[0]
+
+
+def _dotnet10():
+    if not shutil.which('dotnet'): return None
+    r = subprocess.run(['dotnet', '--list-sdks'], capture_output=True, text=True, creationflags=NOWIN)
+    return next((l.split()[0] for l in r.stdout.splitlines() if l.startswith('10.')), None)
+
+
 def requirements():
-    """[(key, ok, what it is, what to do)]"""
-    e, app = NP.engine(), NP.app_repo()
+    """[(key, ok, what it is, what to do, download page or None)], in the order to install them"""
+    e, app = NP.engine(), NP.app_repo(); x, s = NP.xlate(), NP.spirv_cross()
+    built = lambda p: bool(p and Path(p).is_file())
     out = []
+    g = shutil.which('git')
+    out.append(('git', bool(g), f'Git ({g or "not found"})', 'Download and install it (the default options are fine).', 'https://git-scm.com/download/win'))
+    vs = _vs_cpp()
+    out.append(('vscpp', bool(vs) or (built(x) and built(s)), f'Visual Studio C++ build tools ({vs or ("not needed: translator and SPIRV-Cross are built" if built(x) and built(s) else "not found")})',
+                'Download "Build Tools for Visual Studio", run it, tick "Desktop development with C++", press Install (a few GB).', 'https://visualstudio.microsoft.com/visual-cpp-build-tools/'))
+    dn = _dotnet10()
+    out.append(('dotnet', bool(dn) or built(x), f'.NET 10 SDK ({dn or ("not needed: the translator is built" if built(x) else "not found")})',
+                'Download the .NET 10 SDK for Windows x64 and install it.', 'https://dotnet.microsoft.com/download/dotnet/10.0'))
+    cm = shutil.which('cmake') or _vs_cmake()
+    out.append(('cmake', bool(cm) or built(s), f'CMake ({cm or ("not needed: SPIRV-Cross is built" if built(s) else "not found")})',
+                'Comes with the Visual Studio C++ tools above ("C++ CMake tools"); or install it from cmake.org.', 'https://cmake.org/download/'))
+    py = NP.nspb_python()
+    out.append(('nspb', built(py), f'NS Port Builder ({py if built(py) else "not installed"})',
+                'Download NS Port Builder for Windows, install it and open it once.', NX2APPLE_RELEASES))
+    sdk = NP.ios_sdk()
+    out.append(('sdk', bool(sdk and sdk.is_dir()), f'iPhoneOS SDK ({sdk if sdk and sdk.is_dir() else "not found"})',
+                'Open NS Port Builder → Dependencies → download the iPhoneOS SDK.', None))
+    m = NP.metal()
+    out.append(('metal', built(m) and built(NP.metallib()), f'Apple Metal Developer Tools for Windows ({m if built(m) else "not found"})',
+                'Sign in with a free Apple account, download "Metal Developer Tools for Windows", install it.', METAL_URL))
     ok = bool(e and (e / 'dm/gfx/tools/dmsh_build.py').is_file())
     out.append(('nx2apple', ok and bool(app and (app / 'engine/dm/gfx/nvn/msl_group.h').is_file()),
-                f'NX2Apple engine with the packed-shader reader ({e or "not set"}{", chain " + chain_of(e) if ok and chain_of(e) else ""})',
-                'Setup → "Get NX2Apple" (downloads it, syncs its engine, applies patches/nx2apple-packed-shaders.patch)'))
+                f'NX2Apple engine with NXBuild\'s patches ({e if ok else "not set"}{", shader chain " + chain_of(e) if ok and chain_of(e) else ""})',
+                'Press "Get NX2Apple" (needs Git): downloads NX2Apple, syncs its engine, applies NXBuild\'s two patches.', None))
     if ok and app and chain_of(e) != chain_of(app / 'engine'):
-        out.append(('chain', False, f'shader engine and app engine have different chains ({chain_of(e)} / {chain_of(app / "engine")})', 'point both at the same NX2Apple (Setup → "Get NX2Apple")'))
-    x = NP.xlate(); out.append(('xlate', bool(x and x.is_file()), f'shader translator dmsh_xlate.exe ({x or "not set"})', 'Setup → "Build translator" (needs the .NET 10 SDK and Visual Studio\'s C++ tools)'))
-    s = NP.spirv_cross(); out.append(('spirv', bool(s and s.is_file()), f'SPIRV-Cross {SPIRV_TAG} ({s or "not set"})', 'Setup → "Build SPIRV-Cross" (needs CMake and Visual Studio\'s C++ tools)'))
-    py = NP.nspb_python(); out.append(('nspb', bool(py and py.is_file()), f'NS Port Builder ({py or "not installed"})', f'install NS Port Builder and open it once: {NX2APPLE_RELEASES}'))
-    sdk = NP.ios_sdk(); out.append(('sdk', bool(sdk and sdk.is_dir()), f'iPhoneOS SDK ({sdk or "not found"})', 'NS Port Builder → Dependencies → download the iPhoneOS SDK'))
-    m = NP.metal(); out.append(('metal', bool(m and m.is_file() and NP.metallib() and NP.metallib().is_file()), f'Apple Metal Developer Tools for Windows ({m or "not found"})',
-                                f'download and install it from Apple (free Apple account): {METAL_URL}'))
-    for tool, url in (('git', 'https://git-scm.com/download/win'), ('dotnet', 'https://dotnet.microsoft.com/download/dotnet/10.0'), ('cmake', 'https://cmake.org/download/')):
-        found = shutil.which(tool) or (tool == 'cmake' and _vs_cmake())
-        out.append((tool, bool(found), f'{tool} ({found or "not found"})', f'install it: {url}' + ('  (only for "Build SPIRV-Cross")' if tool == 'cmake' else '  (only for "Build translator")' if tool == 'dotnet' else '')))
+        out.append(('chain', False, f'shader engine and app engine have different chains ({chain_of(e)} / {chain_of(app / "engine")})', 'Press "Get NX2Apple" to use one NX2Apple for both.', None))
+    out.append(('xlate', built(x), f'Shader translator dmsh_xlate.exe ({x if built(x) else "not built"})',
+                'Press "Build translator" (needs .NET 10 and the Visual Studio C++ tools; a few minutes).', None))
+    out.append(('spirv', built(s), f'SPIRV-Cross {SPIRV_TAG} ({s if built(s) else "not built"})',
+                'Press "Build SPIRV-Cross" (needs CMake and the Visual Studio C++ tools; a few minutes).', None))
     keys = NP.NXB_HOME / 'keys' / 'prod.keys'
-    out.append(('keys', keys.is_file(), 'your prod.keys (dumped from your own console)', 'NXBuild → "Add prod.keys"'))
+    out.append(('keys', keys.is_file(), 'Your prod.keys (and title.keys)', 'Dump them from your own console, then press "Add prod.keys".', None))
     return out
 
 
@@ -87,9 +117,9 @@ def _vs_cmake():   # Visual Studio ships a CMake of its own
 
 def cmd_check(a):
     reqs = requirements()
-    for k, ok, what, todo in reqs: say(f'{"OK     " if ok else "MISSING"} {what}' + ('' if ok else f'\n        → {todo}'))
+    for k, ok, what, todo, url in reqs: say(f'{"OK     " if ok else "MISSING"} {what}' + ('' if ok else f'\n        → {todo}' + (f'\n          {url}' if url else '')))
     say('SETUP ' + json.dumps({k: ok for k, ok, *_ in reqs}))
-    return 0 if all(ok for k, ok, *_ in reqs if k not in ('cmake', 'dotnet')) else 1
+    return 0 if all(ok for k, ok, *_ in reqs) else 1
 
 
 def cmd_nx2apple(a):

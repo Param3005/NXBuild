@@ -291,7 +291,7 @@ class App(tk.Tk):
         return setup_deps.requirements()
     def open_setup(self, only_if_missing=False):
         reqs = self.requirements(); missing = [r for r in reqs if not r[1]]
-        if only_if_missing and not [r for r in missing if r[0] not in ('cmake', 'dotnet', 'git')]: return
+        if only_if_missing and not missing: return
         if getattr(self, 'setup_win', None) and self.setup_win.winfo_exists(): self.setup_win.destroy()
         w = self.setup_win = tk.Toplevel(self, bg=BG); w.title('NXBuild setup'); w.geometry(f'900x{min(700, self.winfo_screenheight() - 120)}'); w.transient(self)
         w.after(10, lambda: self.dark_title(w))
@@ -306,22 +306,26 @@ class App(tk.Tk):
         Btn(bar, f'Open {NP.NXB_HOME.name} folder', lambda: (NP.NXB_HOME.mkdir(parents=True, exist_ok=True), os.startfile(NP.NXB_HOME)), font=F(10)).pack(side='left', padx=8)
         Btn(bar, 'Close', w.destroy, font=F(10)).pack(side='right')
         if not missing: tk.Label(bar, text='Everything is ready.', font=F(10, 'bold'), fg=GREEN, bg=BG).pack(side='left', padx=12)
-        box = tk.Frame(w, bg=CARD, highlightthickness=1, highlightbackground=BORDER); box.pack(fill='both', expand=True, padx=22)
+        outer = tk.Frame(w, bg=CARD, highlightthickness=1, highlightbackground=BORDER); outer.pack(fill='both', expand=True, padx=22)
+        cv = tk.Canvas(outer, bg=CARD, highlightthickness=0, bd=0); sb = ttk.Scrollbar(outer, command=cv.yview, style='Dark.Vertical.TScrollbar')
+        cv.configure(yscrollcommand=sb.set); sb.pack(side='right', fill='y'); cv.pack(side='left', fill='both', expand=True)
+        box = tk.Frame(cv, bg=CARD); win = cv.create_window((0, 0), window=box, anchor='nw')   # the list scrolls when it is taller than the window
+        box.bind('<Configure>', lambda e: cv.configure(scrollregion=cv.bbox('all'))); cv.bind('<Configure>', lambda e: cv.itemconfigure(win, width=e.width))
+        w.bind('<MouseWheel>', lambda e: cv.yview_scroll(int(-e.delta / 120), 'units'))
         actions = {'nx2apple': ('Get NX2Apple', 'nx2apple'), 'chain': ('Get NX2Apple', 'nx2apple'), 'xlate': ('Build translator', 'xlate'), 'spirv': ('Build SPIRV-Cross', 'spirv')}
-        for key, ok, what, todo in reqs:
-            row = tk.Frame(box, bg=CARD); row.pack(fill='x', padx=14, pady=6)
-            tk.Label(row, text='●', font=F(12), fg=GREEN if ok else (AMBER if key in ('cmake', 'dotnet') else RED), bg=CARD).pack(side='left', anchor='n')
+        for n, (key, ok, what, todo, url) in enumerate(reqs, 1):
+            row = tk.Frame(box, bg=CARD); row.pack(fill='x', padx=14, pady=5)
+            tk.Label(row, text=f'{n:>2}', font=F(9), fg=FAINT, bg=CARD, width=3).pack(side='left', anchor='n')
+            tk.Label(row, text='●', font=F(12), fg=GREEN if ok else RED, bg=CARD).pack(side='left', anchor='n')
             col = tk.Frame(row, bg=CARD); col.pack(side='left', fill='x', expand=True, padx=8)
-            tk.Label(col, text=what, font=F(10, 'bold' if not ok else 'normal'), fg=TEXT if ok else ACCENT, bg=CARD, anchor='w', justify='left', wraplength=600).pack(anchor='w')
-            if not ok:
-                link = re.search(r'https?://\S+', todo)
-                l = tk.Label(col, text='→ ' + todo, font=F(9), fg=MUTED, bg=CARD, anchor='w', justify='left', wraplength=600, cursor='hand2' if link else '')
-                l.pack(anchor='w')
-                if link: l.bind('<Button-1>', lambda e, u=link.group(0): os.startfile(u))
-                if key in actions:
-                    label, cmd = actions[key]
-                    Btn(row, label, lambda c=cmd: self.run_setup(c), kind='accent', font=F(10, 'bold')).pack(side='right')
-                elif key == 'keys': Btn(row, 'Add prod.keys', lambda: (self.add_key('prod.keys'), self.open_setup()), font=F(10)).pack(side='right')
+            tk.Label(col, text=what, font=F(10, 'normal' if ok else 'bold'), fg=TEXT if ok else ACCENT, bg=CARD, anchor='w', justify='left', wraplength=560).pack(anchor='w')
+            if ok: continue
+            tk.Label(col, text='→ ' + todo, font=F(9), fg=MUTED, bg=CARD, anchor='w', justify='left', wraplength=560).pack(anchor='w')
+            if key in actions:
+                label, cmd = actions[key]; Btn(row, label, lambda c=cmd: self.run_setup(c), kind='accent', font=F(10, 'bold')).pack(side='right')
+            elif key == 'keys': Btn(row, 'Add prod.keys', lambda: (self.add_key('prod.keys'), self.open_setup()), font=F(10)).pack(side='right')
+            if url: Btn(row, 'Download page', lambda u=url: os.startfile(u), font=F(10)).pack(side='right', padx=(0, 6))
+
     def run_setup(self, cmd):
         if getattr(self, 'setup_busy', False): return
         self.setup_busy = True; self.set_pill(f'Setup: {cmd}', AMBER); self.log(f'=== setup: {cmd} (this can take several minutes)')
@@ -338,7 +342,7 @@ class App(tk.Tk):
         if self.job and self.job.is_alive(): return
         if not Path(self.nsp.get()).is_file(): messagebox.showerror('NXBuild', 'Choose the game\'s NSP first.'); return
         if not (KEYS / 'prod.keys').is_file(): messagebox.showerror('NXBuild', 'Add prod.keys first (once).'); return
-        if [r for r in self.requirements() if not r[1] and r[0] not in ('cmake', 'dotnet', 'git')]:
+        if [r for r in self.requirements() if not r[1]]:
             messagebox.showerror('NXBuild', 'Something NXBuild needs is missing: see Setup.'); self.open_setup(); return
         self.settings.update(out=self.out.get(), ask=self.ask_var.get(), last_nsp=self.nsp.get()); save_settings(self.settings)
         self.job = Job(self, self.nsp.get()); self.build_btn.set(False); self.stop_btn.set(True); self.set_pill('Building', AMBER); self.job.start()

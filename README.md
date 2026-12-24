@@ -28,6 +28,15 @@ deleted, and everything ends up as one IPA plus, for large games, one shader fil
 
 A live log is always shown (and kept as `nxbuild.log` in the game's folder).
 
+## On a new PC
+
+1. Install **Python 3.12** from python.org (keep "py launcher" and "tcl/tk" ticked). `NXBuild.cmd` opens that page by itself if Python is missing.
+2. `git clone https://github.com/Param3005/NXBuild.git` (or download the ZIP from GitHub) and double-click **`NXBuild.cmd`**.
+3. The **Setup** window opens and scans the PC. Work down its numbered list: green is ready; red rows have a **Download page**
+   button and one line of what to do, or a button that installs it (Get NX2Apple, Build translator, Build SPIRV-Cross).
+   Press **Check again** after each install. When everything is green, add your keys.
+4. Choose a game's NSP and press **Build**.
+
 ## Setup (Windows)
 
 Open NXBuild: the **Setup** window opens by itself when something is missing and installs what it can with one click.
