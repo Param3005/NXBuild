@@ -1,19 +1,45 @@
-# --- never in the repository: your own keys and game content ---
+# --- NEVER in the repository: your keys, your games, and anything built from them ---
+# keys (prod.keys, title.keys, dev.keys and copies of them under any name)
 *.keys
-prod.keys
-title.keys
+*.keys.*
+prod.keys*
+title.keys*
+dev.keys*
+keys.txt
+keys/
+# game dumps and containers
 *.nsp
 *.nsz
 *.xci
 *.xcz
 *.nup
 *.nca
-*.ipa
-*.img
+*.ncz
+*.tik
+*.cert
+*.cnmt
+*.pfs0
+*.hfs0
+# extracted game files (RomFS / ExeFS, the game's code and data, its control data)
 RomFS*
 romfs*
+ExeFS/
+exefs/
+extract/
+*.nso
+*.nro
+*.npdm
+*.nacp
+*.bin
+# what NXBuild / NS Port Builder build from a game
+*.ipa
+*.img
+*.metallib
 *.zip
 *.part
+pkg/
+patched_v*/
+*_survey/
 
 # --- this PC's settings and build output (they stay outside the repo anyway) ---
 paths.json
